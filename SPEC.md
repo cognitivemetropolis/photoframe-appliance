@@ -100,6 +100,25 @@ Two files rather than one: each is written by exactly one process, so no lock is
 needed and neither can clobber the other's keys. Both are dotfiles, so
 `find_images` already skips them and they never appear as photos.
 
+**D11 — The page and its assets are never cached by the browser.**
+iOS Safari kept serving the previous `app.js`/`style.css` after a deploy, so a
+new menu with working links looked dead: the HTML was new, the script executing
+it was days old. photoapp therefore sends `Cache-Control: no-store` for `/` and
+`/index.html`, and `no-cache, must-revalidate` for everything under `/static/`.
+The asset URLs also carry a `?v=N` query string, bumped when the files change, so
+a phone that cached an old page at least requests a new path. Two mechanisms
+because either one alone can be defeated by Safari's aggressive reuse.
+
+**D12 — Uploads are sent one photo per request, and progress is reported per
+photo.** iOS Safari fires few or no `upload.progress` events for a single large
+multipart body, so with all photos in one request the bar sat still and then
+jumped. photoapp's page now posts each photo separately and counts completed
+photos plus the bytes of the one in flight, so the percentage is real on every
+browser. The cost is one image conversion per request on the Pi, which is the
+same total work, and a partial batch still leaves the photos already saved on
+disk. The bar holds at 99% while the server converts the image; that is server
+time, not transfer.
+
 
 ## 3. Interfaces
 

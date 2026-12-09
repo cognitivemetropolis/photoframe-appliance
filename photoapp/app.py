@@ -18,6 +18,21 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 app = FastAPI(title="LAN Photo Drop")
+
+
+@app.middleware("http")
+async def _fresh_assets(request, call_next):
+    """iOS Safari kept serving the previous CSS/JS after a deploy because these
+    responses carried no cache headers at all. Always revalidate the assets and
+    never store the page itself."""
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    elif path in ("/", "/index.html"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
 logger = logging.getLogger("photo-drop")
 
 APP_DIR = Path(__file__).resolve().parent

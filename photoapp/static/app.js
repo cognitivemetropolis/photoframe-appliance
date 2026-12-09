@@ -91,54 +91,77 @@ picker.addEventListener('change', () => {
 
 btn.addEventListener('click', upload);
 
-function upload() {
-  const files = picker.files;
-  if (!files || !files.length) return;
+function postOne(file, onUploaded) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/upload');
+
+    // Safari on iOS fires few or no upload-progress events for one large
+    // multipart body, so progress is driven per file: bytes of finished files
+    // plus whatever this file reports.
+    xhr.upload.addEventListener('progress', (e) => {
+      if (e.lengthComputable) onUploaded(e.loaded);
+    });
+
+    xhr.addEventListener('load', () => {
+      let body = null;
+      try { body = JSON.parse(xhr.responseText); } catch {}
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(body);
+      } else {
+        reject(new Error(body && body.detail ? body.detail : `Upload failed (${xhr.status})`));
+      }
+    });
+    xhr.addEventListener('error', () => reject(new Error('Network error')));
+
+    const fd = new FormData();
+    fd.append('files', file);
+    xhr.send(fd);
+  });
+}
+
+async function upload() {
+  const files = Array.from(picker.files || []);
+  if (!files.length) return;
+
+  const totalBytes = files.reduce((sum, f) => sum + f.size, 0) || 1;
+  let doneBytes = 0;
+  let uploaded = 0;
 
   btn.disabled = true;
-  btn.textContent = 'Uploading...';
   progressWrap.classList.remove('hidden');
   setProgress(0);
   setStatus('');
 
-  const fd = new FormData();
-  for (const f of files) fd.append('files', f);
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    btn.textContent = files.length > 1 ? `Uploading ${i + 1} of ${files.length}...` : 'Uploading...';
+    setProgress(Math.round(doneBytes / totalBytes * 100));
 
-  const xhr = new XMLHttpRequest();
-  xhr.open('POST', '/upload');
-
-  xhr.upload.addEventListener('progress', (e) => {
-    if (e.lengthComputable) {
-      setProgress(Math.round(e.loaded / e.total * 100));
-    }
-  });
-
-  xhr.addEventListener('load', () => {
-    progressWrap.classList.add('hidden');
-    let body = null;
-    try { body = JSON.parse(xhr.responseText); } catch {}
-
-    if (xhr.status >= 200 && xhr.status < 300) {
-      const count = body && body.count ? body.count : files.length;
-      setStatus(`Uploaded ${count} photo${count > 1 ? 's' : ''}!`, 'ok');
-      resetSelection();
-      refreshGallery();
-    } else {
-      const detail = body && body.detail ? body.detail : `Upload failed (${xhr.status})`;
-      setStatus(detail, 'err');
-      btn.textContent = 'Try again';
+    try {
+      await postOne(file, (loaded) => {
+        const sent = doneBytes + Math.min(loaded, file.size);
+        setProgress(Math.min(99, Math.round(sent / totalBytes * 100)));
+      });
+    } catch (err) {
+      progressWrap.classList.add('hidden');
+      const where = `${file.name}: ${err.message}`;
+      setStatus(uploaded ? `${where} (${uploaded} already saved)` : where, 'err');
+      btn.textContent = uploaded ? 'Upload more' : 'Try again';
       btn.disabled = false;
+      if (uploaded) refreshGallery();
+      return;
     }
-  });
 
-  xhr.addEventListener('error', () => {
-    progressWrap.classList.add('hidden');
-    setStatus('Network error', 'err');
-    btn.textContent = 'Try again';
-    btn.disabled = false;
-  });
+    uploaded += 1;
+    doneBytes += file.size;
+    setProgress(Math.round(doneBytes / totalBytes * 100));
+  }
 
-  xhr.send(fd);
+  progressWrap.classList.add('hidden');
+  setStatus(`Uploaded ${uploaded} photo${uploaded > 1 ? 's' : ''}!`, 'ok');
+  resetSelection();
+  refreshGallery();
 }
 
 async function refreshGallery() {
