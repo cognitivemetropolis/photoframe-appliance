@@ -460,7 +460,6 @@ def run_gpio(args: argparse.Namespace) -> int:
                 Event("motion_idle", source, utc_now(), args.pin), args.log_jsonl
             )
 
-
         using_edge_detection = False
         if args.gpio_mode in ("auto", "edge"):
             try:
