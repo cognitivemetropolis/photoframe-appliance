@@ -117,3 +117,41 @@ def test_final_dir_prefers_photo_frame_dir(app_module, monkeypatch, tmp_path):
     monkeypatch.setenv("PHOTO_DROP_FINAL_DIR", str(legacy))
     assert app_module._resolve_final_dir(None) == primary.resolve()
 
+
+def _fake_converter(path, body):
+    path.write_text("#!/bin/sh\nshift 2\n" + body)
+    path.chmod(0o755)
+    return path
+
+
+def test_heic_conversion_takes_first_output_when_suffixed(app_module, tmp_path, monkeypatch):
+    converter = _fake_converter(tmp_path / "heif-convert", 'cp "$1" "$2-1.jpg"\n')
+    monkeypatch.setattr(app_module.shutil, "which", lambda name: str(converter))
+    source = tmp_path / "burst.heic"
+    source.write_bytes(b"fake heic")
+    target_dir = tmp_path / "staging"
+    target_dir.mkdir(exist_ok=True)
+    destination = target_dir / "burst.jpg"
+
+    app_module._convert_heif(source, destination, "burst.heic")
+
+    assert destination.is_file()
+    assert destination.read_bytes() == b"fake heic"
+    assert list(target_dir.iterdir()) == [destination]
+
+
+def test_heic_conversion_without_output_is_a_400(app_module, tmp_path, monkeypatch):
+    converter = _fake_converter(tmp_path / "heif-convert", "exit 0\n")
+    monkeypatch.setattr(app_module.shutil, "which", lambda name: str(converter))
+    source = tmp_path / "broken.heic"
+    source.write_bytes(b"x")
+    target_dir = tmp_path / "staging"
+    target_dir.mkdir(exist_ok=True)
+
+    with pytest.raises(app_module.HTTPException) as excinfo:
+        app_module._convert_heif(source, target_dir / "broken.jpg", "broken.heic")
+
+    assert excinfo.value.status_code == 400
+    assert list(target_dir.iterdir()) == []
+
+

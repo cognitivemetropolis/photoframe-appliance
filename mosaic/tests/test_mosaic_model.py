@@ -3,7 +3,9 @@
 import random
 from pathlib import Path
 
-from mosaic import best_grid, find_images, plan_rescan
+import pytest
+
+from mosaic import best_grid, find_images, grid_for, parse_grid, plan_rescan
 
 
 # --- find_images -----------------------------------------------------------
@@ -118,3 +120,31 @@ def test_plan_rescan_caps_assignments_at_total_cells():
     plan = plan_rescan(old, new, [None] * 4, total_cells=4, rng=random.Random(5))
     assert len(plan) == 4
     assert len({slot for slot, _ in plan}) == len(plan)
+
+
+# --- fixed grid ------------------------------------------------------------
+
+
+def test_grid_for_uses_the_requested_shape():
+    for rows, cols in ((2, 6), (2, 8), (3, 4)):
+        got_rows, got_cols, cells, tw, th = grid_for(rows, cols, 1920, 1080, 8)
+        assert (got_rows, got_cols, cells) == (rows, cols, rows * cols)
+        assert cols * tw + 8 * (cols - 1) <= 1920
+        assert rows * th + 8 * (rows - 1) <= 1080
+
+
+def test_parse_grid_accepts_a_shape():
+    assert parse_grid("2x6") == (2, 6)
+    assert parse_grid("2X8") == (2, 8)
+
+
+def test_parse_grid_auto_defers_to_the_fitting_grid():
+    assert parse_grid("auto") is None
+    assert parse_grid(None) is None
+
+
+def test_parse_grid_rejects_nonsense():
+    for bad in ("2x0", "0x6", "twelve", "2x6x1"):
+        with pytest.raises(Exception):
+            parse_grid(bad)
+

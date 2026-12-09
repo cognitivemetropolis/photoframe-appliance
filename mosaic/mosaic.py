@@ -128,6 +128,15 @@ def plan_rescan(old_files, new_files, slot_paths, total_cells, rng):
     return plan
 
 
+def grid_for(rows, cols, width, height, gap):
+    """Fixed rows x cols layout, sized to the display."""
+    cols = max(1, cols)
+    rows = max(1, rows)
+    tile_width = max(1, (width - gap * (cols - 1)) // cols)
+    tile_height = max(1, (height - gap * (rows - 1)) // rows)
+    return rows, cols, rows * cols, tile_width, tile_height
+
+
 def load_cropped_pixmap(path, target_size):
     """Load an image, crop-fill it to the target tile size, and return a pixmap."""
     reader = QImageReader(str(path))
@@ -161,6 +170,7 @@ class MosaicApp(QWidget):
         gap,
         min_tile_size,
         kiosk,
+        forced_grid=None,
     ):
         super().__init__()
         self.image_dir = image_dir
@@ -173,6 +183,7 @@ class MosaicApp(QWidget):
         self.gap = max(0, gap)
         self.min_tile_size = max(1, min_tile_size)
         self.kiosk = kiosk
+        self.forced_grid = forced_grid
 
         self.all_image_files = []
         self.slots = []
@@ -286,19 +297,35 @@ class MosaicApp(QWidget):
         self.label.setPixmap(QPixmap.fromImage(canvas))
 
     def configure_grid(self):
-        (
-            self.rows,
-            self.cols,
-            self.total_cells,
-            self.tile_width,
-            self.tile_height,
-        ) = best_grid(
-            self.num_images,
-            self.display_size.width(),
-            self.display_size.height(),
-            self.gap,
-            self.min_tile_size,
-        )
+        if self.forced_grid:
+            rows, cols = self.forced_grid
+            (
+                self.rows,
+                self.cols,
+                self.total_cells,
+                self.tile_width,
+                self.tile_height,
+            ) = grid_for(
+                rows,
+                cols,
+                self.display_size.width(),
+                self.display_size.height(),
+                self.gap,
+            )
+        else:
+            (
+                self.rows,
+                self.cols,
+                self.total_cells,
+                self.tile_width,
+                self.tile_height,
+            ) = best_grid(
+                self.num_images,
+                self.display_size.width(),
+                self.display_size.height(),
+                self.gap,
+                self.min_tile_size,
+            )
 
         print(
             "Mosaic grid: "
@@ -386,6 +413,21 @@ def parse_size(value, app):
     return QSize(width, height)
 
 
+def parse_grid(value):
+    """Turn '2x6' into a (rows, cols) tuple; 'auto' means choose for me."""
+    if value is None or str(value).strip().lower() in ("", "auto"):
+        return None
+    try:
+        rows, cols = (int(part) for part in str(value).lower().split("x"))
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(
+            f"invalid grid {value!r}; use ROWSxCOLS such as 2x6, or 'auto'"
+        )
+    if rows < 1 or cols < 1:
+        raise argparse.ArgumentTypeError("grid dimensions must be positive")
+    return rows, cols
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Full-screen Raspberry Pi photo mosaic kiosk"
@@ -445,6 +487,15 @@ def main():
         help="Smallest allowed tile dimension when choosing a grid",
     )
     parser.add_argument(
+        "--grid",
+        type=parse_grid,
+        default=(2, 6),
+        help=(
+            "Fixed ROWSxCOLS tile layout such as 2x6, or 'auto' to let the "
+            "grid fit the number of photos. Default: 2x6."
+        ),
+    )
+    parser.add_argument(
         "--windowed",
         action="store_true",
         help="Run as a normal window instead of a full-screen kiosk",
@@ -465,6 +516,7 @@ def main():
         args.gap,
         args.min_tile_size,
         kiosk=not args.windowed,
+        forced_grid=args.grid,
     )
 
     def attach_to_screen(*_unused):

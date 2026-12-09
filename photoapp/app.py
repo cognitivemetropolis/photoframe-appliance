@@ -130,21 +130,29 @@ def _convert_heif(source: Path, destination: Path, original_name: str) -> None:
             503,
             "HEIC conversion is unavailable; install the libheif-examples package",
         )
+    # heif-convert appends -1, -2, ... when a file holds several images (bursts
+    # and HDR gain maps), so ask for a private directory and take the first.
+    workdir = Path(tempfile.mkdtemp(prefix="heif-", dir=destination.parent))
     try:
-        result = subprocess.run(
-            [converter, "-q", "90", str(source), str(destination)],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=HEIF_CONVERT_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise HTTPException(400, f"Timed out converting {original_name}") from exc
-    if result.returncode != 0 or not destination.is_file():
-        detail = (result.stderr or "conversion failed").strip().splitlines()[-1]
-        raise HTTPException(400, f"Failed to convert {original_name}: {detail}")
+        try:
+            result = subprocess.run(
+                [converter, "-q", "90", str(source), str(workdir / "image.jpg")],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=HEIF_CONVERT_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise HTTPException(400, f"Timed out converting {original_name}") from exc
+        produced = sorted(workdir.glob("image*.jpg"))
+        if result.returncode != 0 or not produced:
+            detail = (result.stderr or "conversion failed").strip().splitlines()[-1]
+            raise HTTPException(400, f"Failed to convert {original_name}: {detail}")
+        os.replace(produced[0], destination)
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
 
 
 def _resize(image: Image.Image, scale: float) -> Image.Image:
