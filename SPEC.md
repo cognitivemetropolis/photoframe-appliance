@@ -120,7 +120,7 @@ disk. The bar holds at 99% while the server converts the image; that is server
 time, not transfer.
 
 **D13 — The frame is a dedicated appliance: three systemd units, one account,
-journald.** `photo-drop` (uploader), `photo-mosaic` (kiosk) and `pir-monitor`
+journald.** `photo-drop` (uploader), `photo-mosaic` (kiosk) and `photo-pir`
 (presence) are all system units running as `timpatrick`, the account lightdm
 autologins for the Wayland session. Reasons:
 
@@ -139,7 +139,15 @@ autologins for the Wayland session. Reasons:
   SD card is imaged, so there is one source of truth and no stale copy to diverge.
 - Logging is journald, persistent and capped at 128 MB. The presence monitor also
   keeps a JSONL event stream, because presence history is data to reason about
-  later, not diagnostics to read once.
+  later, not diagnostics to read once. The drop-in is `99-photo-frame.conf`, not
+  `photo-frame.conf`: Raspberry Pi OS ships
+  `/usr/lib/systemd/journald.conf.d/40-rpi-volatile-storage.conf` which sets
+  `Storage=volatile`, and drop-ins apply in filename order, so the numeric prefix
+  is what makes persistence win instead of relying on letters.
+- Unit name, `SyslogIdentifier` and the `journalctl -u` argument are one word for
+  each service — `photo-drop`, `photo-mosaic`, `photo-pir`. Naming them apart
+  means `journalctl -u photo-mosaic` prints nothing while the logs exist under
+  another name, which is a good way to conclude wrongly that a service is silent.
 - Configuration lives in `/etc/default/photo-frame`, which every unit sources.
   `User=` cannot be a variable there — systemd does not expand it — so the account
   is written into the units and changing it means editing all three.

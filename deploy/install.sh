@@ -41,10 +41,10 @@ install_file()
 
 for source_file in \
     "$SCRIPT_DIR/photo-frame.default" \
-    "$SCRIPT_DIR/journald-photo-frame.conf" \
+    "$SCRIPT_DIR/99-photo-frame.conf" \
     "$SCRIPT_DIR/photo-drop.service" \
-    "$SCRIPT_DIR/photo-frame-mosaic.service" \
-    "$SCRIPT_DIR/pir-monitor.service"
+    "$SCRIPT_DIR/photo-mosaic.service" \
+    "$SCRIPT_DIR/photo-pir.service"
 do
     [ -f "$source_file" ] || fail "required source file is missing: $source_file"
 done
@@ -52,10 +52,10 @@ done
 [ -x /home/timpatrick/PhotoFrame/.venv/bin/python ] || fail '/home/timpatrick/PhotoFrame/.venv/bin/python is missing or not executable; create the virtualenv in the repository first.'
 
 install_file "$SCRIPT_DIR/photo-frame.default" /etc/default/photo-frame
-install_file "$SCRIPT_DIR/journald-photo-frame.conf" /etc/systemd/journald.conf.d/photo-frame.conf
+install_file "$SCRIPT_DIR/99-photo-frame.conf" /etc/systemd/journald.conf.d/99-photo-frame.conf
 install_file "$SCRIPT_DIR/photo-drop.service" /etc/systemd/system/photo-drop.service
-install_file "$SCRIPT_DIR/photo-frame-mosaic.service" /etc/systemd/system/photo-frame-mosaic.service
-install_file "$SCRIPT_DIR/pir-monitor.service" /etc/systemd/system/pir-monitor.service
+install_file "$SCRIPT_DIR/photo-mosaic.service" /etc/systemd/system/photo-mosaic.service
+install_file "$SCRIPT_DIR/photo-pir.service" /etc/systemd/system/photo-pir.service
 
 systemctl restart systemd-journald || fail 'could not restart systemd-journald'
 
@@ -98,7 +98,28 @@ ps -eo pid=,args= | while read -r process_pid process_args; do
 done
 
 systemctl daemon-reload || fail 'systemctl daemon-reload failed'
-units='photo-drop.service photo-frame-mosaic.service pir-monitor.service'
+# An imaged card may carry the previous names; two units drawing the same kiosk
+# is exactly the failure this script exists to prevent.
+for old_unit in photo-frame-mosaic.service pir-monitor.service; do
+    old_unit_file=/etc/systemd/system/$old_unit
+    if systemctl cat "$old_unit" >/dev/null 2>&1 || [ -e "$old_unit_file" ] || [ -L "$old_unit_file" ]; then
+        if systemctl disable "$old_unit" >/dev/null 2>&1; then
+            disable_result='disabled'
+        else
+            disable_result='disable failed'
+        fi
+        if [ -e "$old_unit_file" ] || [ -L "$old_unit_file" ]; then
+            rm -f "$old_unit_file" || fail "could not remove old unit file: $old_unit_file"
+            file_result='removed unit file'
+        else
+            file_result='no unit file to remove'
+        fi
+        printf 'Old unit %s: %s; %s.\n' "$old_unit" "$disable_result" "$file_result"
+    fi
+done
+systemctl daemon-reload || fail 'systemctl daemon-reload failed after removing old units'
+
+units='photo-drop.service photo-mosaic.service photo-pir.service'
 units_failed=0
 for unit in $units; do
     if ! systemctl enable --now "$unit"; then
