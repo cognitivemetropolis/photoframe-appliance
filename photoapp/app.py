@@ -1,6 +1,8 @@
 import argparse
 import errno
+import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -41,6 +43,13 @@ COPY_CHUNK_BYTES = 1024 * 1024
 HEIF_CONVERT_TIMEOUT_SECONDS = 180
 MAX_CONVERTED_BYTES = 500 * 1024
 MAX_MOSAIC_DIMENSION = 1920
+LAYOUT_FILENAME = ".frame-layout.json"
+DISPLAY_FILENAME = ".frame-display.json"
+ASSUMED_DISPLAY = (1920, 1080)
+LAYOUT_GRID_CHOICES = tuple(
+    (rows, cols) for rows in range(1, 5) for cols in range(1, 9)
+)
+MIN_TILE_SIZE = 40
 # Refuse pathological images before Pillow allocates enough memory to destabilize
 # a small host. Ordinary 12/24/48 MP phone photos remain accepted.
 Image.MAX_IMAGE_PIXELS = 50_000_000
@@ -59,6 +68,7 @@ SUPPORTED_IMAGE_SUFFIXES = {
 
 
 FILENAME_RE = re.compile(r"^[\w\-.\s]+$", re.UNICODE)
+LAYOUT_GRID_RE = re.compile(r"^([0-9]+)x([0-9]+)$")
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
@@ -77,6 +87,132 @@ def _resolve_final_dir(cli_value: Optional[str]) -> Path:
                 break
     raw = raw or str(DEFAULT_FINAL_DIR)
     return Path(raw).expanduser().resolve()
+
+
+def _valid_layout_grid(grid: object) -> bool:
+    if grid == "auto":
+        return True
+    if not isinstance(grid, str):
+        return False
+    match = LAYOUT_GRID_RE.fullmatch(grid)
+    if match is None:
+        return False
+    rows, cols = (int(value) for value in match.groups())
+    return 1 <= rows <= 12 and 1 <= cols <= 24
+
+
+def read_layout_settings() -> dict:
+    defaults = {"grid": "2x6", "gap": 8, "background": "black"}
+    try:
+        with (FINAL_DIR / LAYOUT_FILENAME).open("r", encoding="utf-8") as handle:
+            settings = json.load(handle)
+        if not isinstance(settings, dict):
+            return defaults
+        merged = {**defaults, **settings}
+        if (
+            set(merged) != set(defaults)
+            or not _valid_layout_grid(merged["grid"])
+            or type(merged["gap"]) is not int
+            or not 0 <= merged["gap"] <= 64
+            or merged["background"] not in {"black", "white"}
+        ):
+            return defaults
+        return {key: merged[key] for key in defaults}
+    except Exception:
+        return defaults
+
+
+def write_layout_settings(settings: dict) -> None:
+    FINAL_DIR.mkdir(parents=True, exist_ok=True)
+    data = {key: settings[key] for key in ("grid", "gap", "background")}
+    fd, temporary_name = tempfile.mkstemp(prefix=".frame-layout-", dir=FINAL_DIR)
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, FINAL_DIR / LAYOUT_FILENAME)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def read_display_info() -> dict:
+    assumed_width, assumed_height = ASSUMED_DISPLAY
+    try:
+        with (FINAL_DIR / DISPLAY_FILENAME).open("r", encoding="utf-8") as handle:
+            display = json.load(handle)
+        if not isinstance(display, dict):
+            raise ValueError("display data must be an object")
+        width, height = display.get("width"), display.get("height")
+        if type(width) is not int or type(height) is not int or width <= 0 or height <= 0:
+            raise ValueError("display dimensions must be positive integers")
+        return {"width": width, "height": height, "source": "mosaic"}
+    except Exception:
+        return {
+            "width": assumed_width,
+            "height": assumed_height,
+            "source": "assumed",
+        }
+
+
+def tile_size(width: int, height: int, rows: int, cols: int, gap: int) -> tuple[int, int]:
+    return (
+        max(1, (width - gap * (cols - 1)) // cols),
+        max(1, (height - gap * (rows - 1)) // rows),
+    )
+
+
+def layout_options(width: int, height: int, gap: int) -> list[dict]:
+    options = []
+    for rows, cols in LAYOUT_GRID_CHOICES:
+        tile_width, tile_height = tile_size(width, height, rows, cols, gap)
+        if tile_width < MIN_TILE_SIZE or tile_height < MIN_TILE_SIZE:
+            continue
+        divisor = math.gcd(tile_width, tile_height)
+        fit_error = round(abs(math.log((tile_width / tile_height) / (4 / 3))), 4)
+        options.append({
+            "grid": f"{rows}x{cols}",
+            "rows": rows,
+            "cols": cols,
+            "cells": rows * cols,
+            "tile": {"width": tile_width, "height": tile_height},
+            "aspect": [tile_width // divisor, tile_height // divisor],
+            "fit_error": fit_error,
+            "best_fit": False,
+        })
+    if options:
+        best = min(
+            range(len(options)),
+            key=lambda index: (
+                options[index]["fit_error"],
+                options[index]["cells"],
+                options[index]["cols"],
+            ),
+        )
+        options[best]["best_fit"] = True
+    return sorted(options, key=lambda option: (option["cells"], option["cols"]))
+
+
+def validate_layout_payload(payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "payload: must be an object")
+    merged = read_layout_settings()
+    allowed = {"grid", "gap", "background"}
+    for key in payload:
+        if key not in allowed:
+            raise HTTPException(400, f"{key}: unknown field")
+    merged.update(payload)
+    if not _valid_layout_grid(merged["grid"]):
+        raise HTTPException(400, "grid: must be 'auto' or ROWSxCOLS within bounds")
+    if type(merged["gap"]) is not int or not 0 <= merged["gap"] <= 64:
+        raise HTTPException(400, "gap: must be an integer from 0 to 64")
+    if not isinstance(merged["background"], str) or merged["background"] not in {
+        "black",
+        "white",
+    }:
+        raise HTTPException(400, "background: must be 'black' or 'white'")
+    return merged
 
 
 def _unique_path(directory: Path, filename: str) -> Path:
@@ -331,6 +467,43 @@ def serve_uploaded(filename: str):
     if not path.is_file():
         raise HTTPException(404, "Not found")
     return FileResponse(path)
+
+
+def _settings_response() -> dict:
+    layout = read_layout_settings()
+    display = read_display_info()
+    return {
+        "layout": layout,
+        "display": display,
+        "options": layout_options(display["width"], display["height"], layout["gap"]),
+    }
+
+
+@app.get("/api/settings")
+def get_settings() -> dict:
+    return _settings_response()
+
+
+@app.put("/api/settings")
+def put_settings(payload: dict) -> dict:
+    settings = validate_layout_payload(payload)
+    write_layout_settings(settings)
+    return _settings_response()
+
+
+@app.delete("/api/photos/{name}")
+def delete_photo(name: str) -> dict:
+    if name.startswith(".") or not FILENAME_RE.match(name):
+        raise HTTPException(400, "Invalid path")
+    candidate = FINAL_DIR / name
+    path = candidate.resolve()
+    base = FINAL_DIR.resolve()
+    if not path.is_relative_to(base):
+        raise HTTPException(400, "Invalid path")
+    if not path.is_file():
+        raise HTTPException(404, "Not found")
+    candidate.unlink()
+    return {"ok": True, "deleted": name}
 
 
 @app.post("/upload")
