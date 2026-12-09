@@ -85,24 +85,14 @@ chmod 0644 /etc/logrotate.d/photo-pir || fail 'could not set permissions on /etc
 rm -f "$logrotate_tmp"
 trap - 0 HUP INT TERM
 
-# These copies were started by hand before the system units existed. Remove
-# them once here so systemd is the only process manager before the units start.
-printf '%s\n' 'Stopping hand-started photo-frame processes before starting systemd units.'
-ps -eo pid=,args= | while read -r process_pid process_args; do
-    [ "$process_pid" = "$$" ] && continue
-    case "$process_args" in
-        *photoapp/app.py*|*mosaic/mosaic.py*|*pir_monitor.py*)
-            kill -TERM "$process_pid" 2>/dev/null || :
-            ;;
-    esac
-done
-
 systemctl daemon-reload || fail 'systemctl daemon-reload failed'
 # An imaged card may carry the previous names; two units drawing the same kiosk
 # is exactly the failure this script exists to prevent.
 for old_unit in photo-frame-mosaic.service pir-monitor.service; do
     old_unit_file=/etc/systemd/system/$old_unit
     if systemctl cat "$old_unit" >/dev/null 2>&1 || [ -e "$old_unit_file" ] || [ -L "$old_unit_file" ]; then
+        # Stop first: disabling alone does not cancel a Restart= job.
+        systemctl stop "$old_unit" >/dev/null 2>&1 || :
         if systemctl disable "$old_unit" >/dev/null 2>&1; then
             disable_result='disabled'
         else
@@ -114,10 +104,39 @@ for old_unit in photo-frame-mosaic.service pir-monitor.service; do
         else
             file_result='no unit file to remove'
         fi
+        systemctl reset-failed "$old_unit" >/dev/null 2>&1 || :
         printf 'Old unit %s: %s; %s.\n' "$old_unit" "$disable_result" "$file_result"
     fi
 done
 systemctl daemon-reload || fail 'systemctl daemon-reload failed after removing old units'
+
+# Stop the appliance units before sweeping only hand-started copies; they will
+# start again with the installed code when enable --now runs below.
+for unit in photo-drop.service photo-mosaic.service photo-pir.service; do
+    if systemctl stop "$unit" >/dev/null 2>&1; then
+        printf 'Stopped %s.\n' "$unit"
+    else
+        printf 'Could not stop %s (not present or not loaded); continuing.\n' "$unit"
+    fi
+done
+
+# These copies were started by hand before the system units existed. Remove
+# only those hand-started copies before the system units start again.
+printf '%s\n' 'Stopping hand-started photo-frame processes before starting systemd units.'
+ps -eo pid=,args= | while read -r process_pid process_args; do
+    [ "$process_pid" = "$$" ] && continue
+    case "$process_args" in
+        *photoapp/app.py*|*mosaic/mosaic.py*|*pir_monitor.py*)
+            kill -TERM "$process_pid" 2>/dev/null || :
+            ;;
+    esac
+done
+
+for process_pattern in 'photoapp/app.py' 'mosaic/mosaic.py' 'pir_monitor.py'; do
+    if pgrep -f "$process_pattern" >/dev/null 2>&1; then
+        fail "process matching $process_pattern is still running; run systemctl stop photo-drop photo-mosaic photo-pir and re-run."
+    fi
+done
 
 units='photo-drop.service photo-mosaic.service photo-pir.service'
 units_failed=0
