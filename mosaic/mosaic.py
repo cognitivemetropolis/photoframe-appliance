@@ -467,6 +467,37 @@ def main():
         kiosk=not args.windowed,
     )
 
+    def attach_to_screen(*_unused):
+        """Re-show and rebuild when the output appears or changes size.
+
+        A kiosk that starts while the PIR has the monitor powered off gets a
+        synthetic screen from Qt and never maps a window. When the output
+        comes back, this puts the frame on it without a restart.
+        """
+        screen = app.primaryScreen()
+        if screen is None:
+            return
+        size = screen.geometry().size()
+        if size.width() <= 0 or size.height() <= 0:
+            return
+        if size != mosaic_app.display_size:
+            print(
+                f"Display is now {size.width()}x{size.height()}; rebuilding the grid."
+            )
+            mosaic_app.display_size = size
+            mosaic_app.label.setFixedSize(size)
+            mosaic_app.configure_grid()
+            mosaic_app.fill_initial_slots()
+            mosaic_app.draw_mosaic()
+        if args.windowed:
+            mosaic_app.show()
+            mosaic_app.raise_()
+        else:
+            mosaic_app.showFullScreen()
+
+    app.screenAdded.connect(attach_to_screen)
+    app.screenRemoved.connect(attach_to_screen)
+
     if args.windowed:
         mosaic_app.show()
     else:

@@ -13,3 +13,6 @@ __pycache__/
 # Runtime state
 logs/
 *.jsonl
+
+# Never commit credentials
+box_login.txt
