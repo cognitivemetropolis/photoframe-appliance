@@ -11,6 +11,8 @@ User=timpatrick
 Group=timpatrick
 WorkingDirectory=/home/timpatrick/PhotoFrame
 EnvironmentFile=/etc/default/photo-frame
+# Unbuffered prints keep presence transitions and display commands interleaved with the mosaic's journal lines, diagnosing displays that did not wake.
+Environment=PYTHONUNBUFFERED=1
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=WAYLAND_DISPLAY=wayland-0
 ExecStart=/home/timpatrick/PhotoFrame/.venv/bin/python /home/timpatrick/PhotoFrame/pir/pir_monitor.py --sensor sths34pf80 --i2c-address 0x5A --detection presence --display-control wlr-randr --display-output ${PHOTO_DISPLAY_OUTPUT} --sleep-delay 30 --log-jsonl /home/timpatrick/PhotoFrame/logs/pir-events.jsonl

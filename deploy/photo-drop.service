@@ -25,6 +25,9 @@ Restart=always
 RestartSec=5
 StandardOutput=journal
 StandardError=journal
+# The journal is this appliance's only diagnostic trail, so application logging
+# and print output must reach it immediately instead of waiting for a block buffer.
+Environment=PYTHONUNBUFFERED=1
 SyslogIdentifier=photo-drop
 # Pillow can peak around 250 MB converting one large photo. On this 415 MB board,
 # MemoryHigh throttles growth near that normal peak and MemoryMax leaves headroom

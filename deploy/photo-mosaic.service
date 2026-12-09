@@ -15,9 +15,11 @@ EnvironmentFile=/etc/default/photo-frame
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=WAYLAND_DISPLAY=wayland-0
 Environment=QT_QPA_PLATFORM=wayland
+# The kiosk's diagnostics are print() calls; send them to the journal as they happen, not when a block buffer fills.
+Environment=PYTHONUNBUFFERED=1
 # Ordering this unit after the target that pulls it in creates a cycle, so the
 # socket wait is the dependency, not an After= on the target.
-ExecStartPre=/bin/sh -c 'attempt=0; while [ "$$attempt" -lt 60 ]; do if [ -S /run/user/1000/wayland-0 ]; then exit 0; fi; /usr/bin/sleep 1; attempt=$$((attempt + 1)); done; [ -S /run/user/1000/wayland-0 ]'
+ExecStartPre=/bin/sh -c 'attempt=0; while [ "$$attempt" -lt 60 ]; do if [ -S /run/user/1000/wayland-0 ] && wlr-randr | /usr/bin/grep -q "Enabled: yes"; then exit 0; fi; /usr/bin/sleep 1; attempt=$$((attempt + 1)); done; [ -S /run/user/1000/wayland-0 ] && wlr-randr | /usr/bin/grep -q "Enabled: yes"'
 ExecStart=/home/timpatrick/PhotoFrame/.venv/bin/python /home/timpatrick/PhotoFrame/mosaic/mosaic.py ${PHOTO_FRAME_DIR}
 # An empty photo directory is a waiting panel, not a crash (SPEC D3), so always
 # restart: the process must keep running as photos arrive or after a real exit.
