@@ -209,7 +209,7 @@ contract. Three endpoints are new:
 
 | Method | Path | Contract |
 |---|---|---|
-| `DELETE` | `/api/photos/{name}` | Removes one photo. The name passes the same checks as `/files/{name}`: no dotfiles, no separators, no traversal outside the photo directory. Missing name → `404`. Success → `{"ok": true, "deleted": "<name>"}`. |
+| `DELETE` | `/api/photos/{name}` | Removes one photo. The name passes the same checks as `/files/{name}`: no dotfiles, no separators, no traversal outside the photo directory. A name that fails the check is `400`; a separator never reaches the route and the router answers `404`; a missing file is `404`. Success → `{"ok": true, "deleted": "<name>"}`. |
 | `GET` | `/api/settings` | `{"layout": {"grid", "gap", "background"}, "display": {"width", "height", "source"}, "options": [...]}`. `display.source` is `"mosaic"` when read from `.frame-display.json`, `"assumed"` when not. |
 | `PUT` | `/api/settings` | Body `{"grid", "gap", "background"}`. Validates each field, writes `.frame-layout.json` atomically, returns the same shape as `GET`. Invalid input → `400` with a message naming the field. |
 

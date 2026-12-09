@@ -270,7 +270,8 @@ function renderSettings(data) {
 
       const dims = document.createElement('span');
       dims.className = 'dims';
-      dims.textContent = `${option.cells} tiles - ${option.tile.width}x${option.tile.height} px`;
+      const tiles = option.cells === 1 ? '1 tile' : `${option.cells} tiles`;
+      dims.textContent = `${tiles} - ${option.tile.width}x${option.tile.height} px`;
       button.appendChild(dims);
 
       if (option.best_fit) {
