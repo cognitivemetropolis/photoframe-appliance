@@ -119,6 +119,32 @@ same total work, and a partial batch still leaves the photos already saved on
 disk. The bar holds at 99% while the server converts the image; that is server
 time, not transfer.
 
+**D13 — The frame is a dedicated appliance: three systemd units, one account,
+journald.** `photo-drop` (uploader), `photo-mosaic` (kiosk) and `pir-monitor`
+(presence) are all system units running as `timpatrick`, the account lightdm
+autologins for the Wayland session. Reasons:
+
+- One account everywhere. The mosaic and the presence monitor can only reach the
+  compositor through that user's `/run/user/1000/wayland-0`, so a separate
+  `photo-drop` service account would create two owners of one directory tree and a
+  permission split with no security gain on a trusted LAN.
+- System units, not user units, even for the two that need the desktop session.
+  A user unit would need lingering enabled and would sit in a separate manager;
+  as system units all three appear under `systemctl status` and land in the same
+  journal with a `SyslogIdentifier` apiece. The mosaic waits for the Wayland
+  socket instead of assuming it exists, which is what a user unit would otherwise
+  buy us.
+- Nothing is installed under `/opt` and nothing is copied: the units run the code
+  in `/home/timpatrick/PhotoFrame` with `/home/timpatrick/PhotoFrame/.venv`. The
+  SD card is imaged, so there is one source of truth and no stale copy to diverge.
+- Logging is journald, persistent and capped at 128 MB. The presence monitor also
+  keeps a JSONL event stream, because presence history is data to reason about
+  later, not diagnostics to read once.
+- Configuration lives in `/etc/default/photo-frame`, which every unit sources.
+  `User=` cannot be a variable there — systemd does not expand it — so the account
+  is written into the units and changing it means editing all three.
+
+
 
 ## 3. Interfaces
 

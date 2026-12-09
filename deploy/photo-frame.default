@@ -1,6 +1,14 @@
-# Shared configuration for the photo frame units.
-# Installed as /etc/default/photo-frame and sourced by every unit, so the
-# uploader, the mosaic and any future component agree on one photo directory.
+# Shared configuration for the photo frame units; installed as
+# /etc/default/photo-frame and read by every unit.
+# This dedicated appliance includes this file in its disk image, so paths must stay stable.
+# The user is deliberately not a variable: systemd does not expand EnvironmentFile
+# values in User=, so the account is written into all three unit files and changing
+# it means editing all three units.
 
-# The single source of truth (SPEC D1). Flat directory; no dated subfolders.
-PHOTO_FRAME_DIR=/home/pi/Pictures
+# Single source of truth for the photo library (SPEC D1): the mosaic owns what is
+# drawn, while the uploader owns what is written to it.
+PHOTO_FRAME_DIR=/home/timpatrick/Pictures
+PHOTO_DROP_UPLOAD_DIR=/home/timpatrick/.cache/photo-drop
+PHOTO_DROP_HOST=0.0.0.0
+PHOTO_DROP_PORT=8080
+PHOTO_DISPLAY_OUTPUT=HDMI-A-1

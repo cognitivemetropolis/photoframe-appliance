@@ -1,22 +1,29 @@
 [Unit]
-Description=STHS34PF80 IR presence monitor
-Wants=graphical.target
-After=graphical.target
+Description=Photo frame presence monitor
+Documentation=file:/home/timpatrick/PhotoFrame/docs/LAN-Photo-Upload-Architecture.md
+# The mosaic configures the HDMI output this service controls, so wait for it first.
+After=photo-mosaic.service
+Wants=photo-mosaic.service
 
 [Service]
 Type=simple
-# Must be the user who owns the Wayland session (SPEC 3.5); the compositor's
-# socket is not reachable from another account.
-User=pi
-WorkingDirectory=/home/pi/pir-sensor
+User=timpatrick
+Group=timpatrick
+WorkingDirectory=/home/timpatrick/PhotoFrame
+EnvironmentFile=/etc/default/photo-frame
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=WAYLAND_DISPLAY=wayland-0
-ExecStart=/home/pi/pir-sensor/.venv/bin/python /home/pi/pir-sensor/pir_monitor.py --sensor sths34pf80 --detection presence --display-control wlr-randr --display-output HDMI-A-1 --sleep-delay 30 --log-jsonl /home/pi/pir-sensor/logs/pir-events.jsonl
+ExecStart=/home/timpatrick/PhotoFrame/.venv/bin/python /home/timpatrick/PhotoFrame/pir/pir_monitor.py --sensor sths34pf80 --i2c-address 0x5A --detection presence --display-control wlr-randr --display-output ${PHOTO_DISPLAY_OUTPUT} --sleep-delay 30 --log-jsonl /home/timpatrick/PhotoFrame/logs/pir-events.jsonl
 Restart=always
 RestartSec=5
-# Idle and peak are both ~25 MB.
+# Set these explicitly because the fitted sensor is the STHS34PF80 on I2C, not a GPIO PIR.
+# Keep a plain JSONL event stream alongside journald so it survives journal rotation and can be plotted.
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=photo-pir
 MemoryHigh=40M
 MemoryMax=80M
+NoNewPrivileges=true
 
 [Install]
 WantedBy=graphical.target

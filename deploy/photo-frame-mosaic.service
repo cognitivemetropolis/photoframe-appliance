@@ -1,25 +1,34 @@
 [Unit]
 Description=Photo frame mosaic kiosk
-# Runs inside the desktop session: the kiosk needs that session's Wayland
-# socket and runtime directory, which no system user can reach.
+Documentation=file:/home/timpatrick/PhotoFrame/docs/LAN-Photo-Upload-Architecture.md
+# Keep this a system unit, but run it as the desktop user: it is managed in one
+# place with the appliance services, survives desktop-session restarts, and has
+# the same journal metadata as the other two units.
 After=graphical.target
 Wants=graphical.target
+After=photo-drop.service
 
 [Service]
 Type=simple
-User=pi
-WorkingDirectory=/opt/photo-frame-mosaic
+User=timpatrick
+Group=timpatrick
+WorkingDirectory=/home/timpatrick/PhotoFrame
 EnvironmentFile=/etc/default/photo-frame
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=WAYLAND_DISPLAY=wayland-0
 Environment=QT_QPA_PLATFORM=wayland
-ExecStart=/usr/bin/python3 /opt/photo-frame-mosaic/mosaic.py ${PHOTO_FRAME_DIR}
-# An empty or unreadable directory is a waiting panel, not an exit (SPEC D3);
-# restart as a safety net only.
+# labwc can start after graphical.target is reached; wait for its session socket
+# instead of failing once during boot just because the compositor was slower.
+ExecStartPre=/bin/sh -c 'attempt=0; while [ "$$attempt" -lt 60 ]; do if [ -S /run/user/1000/wayland-0 ]; then exit 0; fi; /usr/bin/sleep 1; attempt=$$((attempt + 1)); done; [ -S /run/user/1000/wayland-0 ]'
+ExecStart=/home/timpatrick/PhotoFrame/.venv/bin/python /home/timpatrick/PhotoFrame/mosaic/mosaic.py ${PHOTO_FRAME_DIR}
+# An empty photo directory is a waiting panel, not a crash (SPEC D3), so always
+# restart: the process must keep running as photos arrive or after a real exit.
 Restart=always
 RestartSec=10
-# Idle ~70 MB, ~120 MB during a rescan. Keep the ceiling well under the
-# 512 MB the board actually has.
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=photo-mosaic
+StandardInput=null
 MemoryHigh=110M
 MemoryMax=200M
 NoNewPrivileges=true

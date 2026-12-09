@@ -1,30 +1,44 @@
 [Unit]
 Description=LAN Photo Drop
+Documentation=file:/home/timpatrick/PhotoFrame/docs/LAN-Photo-Upload-Architecture.md
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=photo-drop
-Group=photo-drop
-WorkingDirectory=/opt/photo-drop
+# Keep the uploader and photo library owned by the appliance's logged-in user;
+# the desktop frame and uploader must be able to share files in Pictures.
+User=timpatrick
+Group=timpatrick
+# The application and its virtualenv are deployed together in the repository;
+# this appliance does not install the application under /opt.
+WorkingDirectory=/home/timpatrick/PhotoFrame
 EnvironmentFile=/etc/default/photo-frame
-# Pass the photo directory as a command-line argument so the effective
-# configuration is visible in `systemctl status` and a stale home directory can
-# never silently become the photo library.
-ExecStart=/usr/bin/python3 /opt/photo-drop/app.py --upload-dir ${PHOTO_DROP_UPLOAD_DIR} --final-dir ${PHOTO_FRAME_DIR} --host 0.0.0.0 --port 8080
-Restart=on-failure
+# Explicit CLI paths keep staging and the shared photo library aligned with the
+# appliance configuration instead of silently falling back to other directories.
+ExecStart=/home/timpatrick/PhotoFrame/.venv/bin/python \
+          /home/timpatrick/PhotoFrame/photoapp/app.py \
+          --host ${PHOTO_DROP_HOST} --port ${PHOTO_DROP_PORT} \
+          --upload-dir ${PHOTO_DROP_UPLOAD_DIR} \
+          --final-dir ${PHOTO_FRAME_DIR}
+Restart=always
 RestartSec=5
-# Peak is ~250 MB while one 48 MP HEIC is converted. On a 512 MB board the OOM
-# killer fires before a 600M limit is ever reached, so the limits sit below the
-# physical total to act as a throttle rather than decoration.
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=photo-drop
+# Pillow can peak around 250 MB converting one large photo. On this 415 MB board,
+# MemoryHigh throttles growth near that normal peak and MemoryMax leaves headroom
+# for the OS while allowing a conversion to finish.
 MemoryHigh=250M
 MemoryMax=400M
-PrivateTmp=true
+TimeoutStopSec=15
 NoNewPrivileges=true
+PrivateTmp=true
 ProtectSystem=strict
+# The photo library and upload staging directory intentionally live in the
+# service user's home, so allow those exact paths while keeping the rest read-only.
 ProtectHome=false
-ReadWritePaths=/var/lib/photo-drop/uploads /home
+ReadWritePaths=/home/timpatrick/Pictures /home/timpatrick/.cache/photo-drop
 
 [Install]
 WantedBy=multi-user.target
