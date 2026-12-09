@@ -1,8 +1,11 @@
 import argparse
+import json
 import math
 import os
 import random
 import sys
+import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 from PyQt5.QtCore import Qt, QTimer, QSize
@@ -26,6 +29,92 @@ BACKGROUND_COLORS = {
     "black": Qt.black,
     "white": Qt.white,
 }
+BACKGROUND_NAMES = set(BACKGROUND_COLORS)
+
+LAYOUT_FILENAME = ".frame-layout.json"
+DISPLAY_FILENAME = ".frame-display.json"
+
+
+def parse_grid_string(value):
+    if value is None:
+        return None
+    value = str(value).strip()
+    if value.lower() in ("", "auto"):
+        return None
+
+    parts = value.lower().split("x")
+    if len(parts) != 2 or any(
+        not part or not part.isascii() or not part.isdigit() for part in parts
+    ):
+        raise ValueError(
+            f"invalid grid {value!r}; use ROWSxCOLS such as 2x6, or 'auto'"
+        )
+
+    rows, cols = (int(part) for part in parts)
+    if rows < 1 or cols < 1:
+        raise ValueError("grid dimensions must be positive")
+    return rows, cols
+
+
+def read_layout(image_dir):
+    try:
+        layout_path = Path(image_dir) / LAYOUT_FILENAME
+        with layout_path.open(encoding="utf-8") as layout_file:
+            data = json.load(layout_file)
+    except FileNotFoundError:
+        return {}
+    except Exception as error:
+        print(f"WARNING: Could not read layout file in {image_dir}: {error}")
+        return {}
+
+    if not isinstance(data, dict):
+        print(f"WARNING: Ignoring invalid layout file {layout_path}.")
+        return {}
+
+    layout = {}
+    if "grid" in data:
+        try:
+            layout["grid"] = parse_grid_string(data["grid"])
+        except (TypeError, ValueError):
+            pass
+    gap = data.get("gap")
+    if isinstance(gap, int) and not isinstance(gap, bool) and gap >= 0:
+        layout["gap"] = gap
+    background = data.get("background")
+    if isinstance(background, str) and background in BACKGROUND_NAMES:
+        layout["background"] = background
+    return layout
+
+
+def write_display_info(image_dir, width, height):
+    display_path = Path(image_dir) / DISPLAY_FILENAME
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=image_dir,
+            prefix=DISPLAY_FILENAME + ".",
+            suffix=".tmp",
+            delete=False,
+        ) as display_file:
+            temporary_path = display_file.name
+            json.dump(
+                {
+                    "width": int(width),
+                    "height": int(height),
+                    "updated": datetime.now(timezone.utc).isoformat(),
+                },
+                display_file,
+            )
+        os.replace(temporary_path, display_path)
+    except OSError as error:
+        if temporary_path is not None:
+            try:
+                os.unlink(temporary_path)
+            except OSError:
+                pass
+        print(f"Could not write display info {display_path}: {error}")
 
 
 def find_images(image_dir):
@@ -184,6 +273,8 @@ class MosaicApp(QWidget):
         self.min_tile_size = max(1, min_tile_size)
         self.kiosk = kiosk
         self.forced_grid = forced_grid
+        self.layout_state = read_layout(self.image_dir)
+        self.apply_layout(self.layout_state)
 
         self.all_image_files = []
         self.slots = []
@@ -211,6 +302,11 @@ class MosaicApp(QWidget):
         self.scan_timer = QTimer(self)
         self.scan_timer.timeout.connect(self.rescan_images)
         self.scan_timer.start(self.scan_interval)
+        write_display_info(
+            self.image_dir,
+            self.display_size.width(),
+            self.display_size.height(),
+        )
 
     def init_ui(self):
         self.setWindowTitle("Photo Mosaic Kiosk")
@@ -241,43 +337,72 @@ class MosaicApp(QWidget):
     def rescan_images(self):
         """Update the live image pool when files are added or removed."""
         scanned_files = find_images(self.image_dir)
-        if scanned_files == self.all_image_files:
-            return
-
-        plan = plan_rescan(
-            self.all_image_files,
-            scanned_files,
-            self.slot_paths,
-            self.total_cells,
-            random,
-        )
-        print(f"Rescan: {len(scanned_files)} image(s) on disk.")
-        self.all_image_files = scanned_files
-
-        if not self.all_image_files:
-            print("No images currently available; waiting for new files.")
-            self.slots = []
-            self.slot_paths = []
-            self.show_waiting()
-            return
-
-        # A frame that started before the first upload has no slot lists yet.
-        if len(self.slots) < self.total_cells:
-            missing = self.total_cells - len(self.slots)
-            self.slots.extend([QPixmap()] * missing)
-            self.slot_paths.extend([None] * missing)
-
-        for slot_index, path in plan:
-            pixmap = load_cropped_pixmap(
-                path, QSize(self.tile_width, self.tile_height)
+        files_changed = scanned_files != self.all_image_files
+        if files_changed:
+            plan = plan_rescan(
+                self.all_image_files,
+                scanned_files,
+                self.slot_paths,
+                self.total_cells,
+                random,
             )
-            if pixmap.isNull():
-                path, pixmap = self.random_tile()
-            self.slot_paths[slot_index] = path
-            self.slots[slot_index] = pixmap
+            print(f"Rescan: {len(scanned_files)} image(s) on disk.")
+            self.all_image_files = scanned_files
 
-        if plan:
-            self.draw_mosaic()
+            if not self.all_image_files:
+                print("No images currently available; waiting for new files.")
+                self.slots = []
+                self.slot_paths = []
+                self.show_waiting()
+            else:
+                # A frame that started before the first upload has no slot lists yet.
+                if len(self.slots) < self.total_cells:
+                    missing = self.total_cells - len(self.slots)
+                    self.slots.extend([QPixmap()] * missing)
+                    self.slot_paths.extend([None] * missing)
+
+                for slot_index, path in plan:
+                    pixmap = load_cropped_pixmap(
+                        path, QSize(self.tile_width, self.tile_height)
+                    )
+                    if pixmap.isNull():
+                        path, pixmap = self.random_tile()
+                    self.slot_paths[slot_index] = path
+                    self.slots[slot_index] = pixmap
+
+                if plan:
+                    self.draw_mosaic()
+
+        if self.apply_layout(read_layout(self.image_dir)):
+            self.configure_grid()
+            self.fill_initial_slots()
+            if self.all_image_files:
+                self.draw_mosaic()
+            else:
+                self.show_waiting()
+            print(
+                f"Layout changed: {self.cols} columns x {self.rows} rows."
+            )
+        elif not files_changed:
+            return
+
+    def apply_layout(self, layout):
+        changed = False
+        self.layout_state = dict(layout)
+
+        if "grid" in layout and self.forced_grid != layout["grid"]:
+            self.forced_grid = layout["grid"]
+            changed = True
+        if "gap" in layout and self.gap != layout["gap"]:
+            self.gap = layout["gap"]
+            changed = True
+        if "background" in layout:
+            background = BACKGROUND_COLORS[layout["background"]]
+            if self.background != background:
+                self.background = background
+                changed = True
+
+        return changed
 
     def show_waiting(self):
         """Draw the empty-state panel; an empty directory is not a crash."""
@@ -288,7 +413,12 @@ class MosaicApp(QWidget):
         )
         canvas.fill(self.background)
         painter = QPainter(canvas)
-        painter.setPen(QColor("white"))
+        text_color = (
+            "black"
+            if self.background == BACKGROUND_COLORS["white"]
+            else "white"
+        )
+        painter.setPen(QColor(text_color))
         font = painter.font()
         font.setPointSize(max(12, self.display_size.height() // 36))
         painter.setFont(font)
@@ -532,6 +662,7 @@ def main():
         size = screen.geometry().size()
         if size.width() <= 0 or size.height() <= 0:
             return
+        write_display_info(mosaic_app.image_dir, size.width(), size.height())
         if size != mosaic_app.display_size:
             print(
                 f"Display is now {size.width()}x{size.height()}; rebuilding the grid."
