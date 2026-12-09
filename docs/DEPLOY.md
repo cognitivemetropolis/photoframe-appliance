@@ -90,12 +90,14 @@ exists. It exits non-zero if any unit failed to become active.
 Nothing needs starting by hand. Boot order is: lightdm autologins `timpatrick` →
 labwc creates `/run/user/1000/wayland-0` → `graphical.target` pulls in the mosaic
 and the presence monitor, and the mosaic waits up to 60 seconds for that socket
-before giving up. The uploader starts at `multi-user.target` and does not depend
-on the desktop.
+**and** for `wlr-randr` to report an enabled output before it starts, because a
+socket without a configured output made Qt fall back to a fake screen. The
+uploader starts at `multi-user.target` and does not depend on the desktop.
 
 If the mosaic is not on screen after a reboot, the first thing to read is
-`journalctl -b -u photo-mosaic`; a failed `ExecStartPre` means the Wayland socket
-never appeared, which points at the desktop session rather than the mosaic.
+`journalctl -b -u photo-mosaic`; a failed `ExecStartPre` means either the Wayland
+socket or an enabled output never appeared, which points at the desktop session or
+the monitor cable rather than the mosaic.
 
 ## Not done yet
 
