@@ -4,8 +4,6 @@ Documentation=file:/home/timpatrick/PhotoFrame/docs/LAN-Photo-Upload-Architectur
 # Keep this a system unit, but run it as the desktop user: it is managed in one
 # place with the appliance services, survives desktop-session restarts, and has
 # the same journal metadata as the other two units.
-After=graphical.target
-Wants=graphical.target
 After=photo-drop.service
 
 [Service]
@@ -17,8 +15,8 @@ EnvironmentFile=/etc/default/photo-frame
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=WAYLAND_DISPLAY=wayland-0
 Environment=QT_QPA_PLATFORM=wayland
-# labwc can start after graphical.target is reached; wait for its session socket
-# instead of failing once during boot just because the compositor was slower.
+# Ordering this unit after the target that pulls it in creates a cycle, so the
+# socket wait is the dependency, not an After= on the target.
 ExecStartPre=/bin/sh -c 'attempt=0; while [ "$$attempt" -lt 60 ]; do if [ -S /run/user/1000/wayland-0 ]; then exit 0; fi; /usr/bin/sleep 1; attempt=$$((attempt + 1)); done; [ -S /run/user/1000/wayland-0 ]'
 ExecStart=/home/timpatrick/PhotoFrame/.venv/bin/python /home/timpatrick/PhotoFrame/mosaic/mosaic.py ${PHOTO_FRAME_DIR}
 # An empty photo directory is a waiting panel, not a crash (SPEC D3), so always

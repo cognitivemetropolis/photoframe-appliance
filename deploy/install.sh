@@ -108,6 +108,12 @@ for old_unit in photo-frame-mosaic.service pir-monitor.service; do
         printf 'Old unit %s: %s; %s.\n' "$old_unit" "$disable_result" "$file_result"
     fi
 done
+old_journald_file=/etc/systemd/journald.conf.d/photo-frame.conf
+if [ -e "$old_journald_file" ] || [ -L "$old_journald_file" ]; then
+    rm -f "$old_journald_file" || fail "could not remove stale journald drop-in: $old_journald_file"
+    printf 'Removed stale journald drop-in: %s\n' "$old_journald_file"
+    systemctl restart systemd-journald || fail 'could not restart systemd-journald after removing stale drop-in'
+fi
 systemctl daemon-reload || fail 'systemctl daemon-reload failed after removing old units'
 
 # Stop the appliance units before sweeping only hand-started copies; they will
