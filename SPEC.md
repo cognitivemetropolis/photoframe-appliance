@@ -35,10 +35,10 @@ Both the upload service and the mosaic read it. It is set once in
 `/etc/default/photo-frame`; both systemd units inherit it. No program may
 hardcode `~/Pictures` when the variable is available.
 
-**D2 — photoapp owns writes, nobody else does.** Editing, deleting, or
-renaming files in the photo directory from another component is out of scope
-until a management feature is specified. The mosaic treats the directory as
-read-only.
+**D2 — photoapp owns writes, nobody else does.** Uploading, deleting, and
+renaming files in the photo directory is owned by photoapp, exposed through its
+HTTP surface. No other component writes or removes photos; the mosaic treats the
+directory as read-only.
 
 **D3 — The mosaic never exits on an empty or unreadable directory.** It shows
 a "waiting for photos" panel and keeps scanning. First boot before any upload
@@ -67,6 +67,39 @@ testable without hardware.
 
 **D8 — Nothing requires a database, a build step, or internet access.** The
 mosaic is PyQt5, not a browser. The uploader is Python + vanilla JS.
+
+**D9 — Layout is shared state in the photo directory, not a command-line flag.**
+The chosen layout lives in `$PHOTO_FRAME_DIR/.frame-layout.json`, written only by
+photoapp and read by the mosaic on every directory scan:
+
+```json
+{"grid": "2x6", "gap": 8, "background": "black"}
+```
+
+`grid` is `"auto"` (fit the number of photos), or an explicit `"ROWSxCOLS"` such
+as `"3x4"`. The mosaic applies a change within one scan interval, without a
+restart. The command-line `--grid` remains the value used when the file does not
+exist yet. Writes are atomic (`os.replace`), because a half-written file must not
+be readable; a malformed file is ignored with a warning and the previous
+behaviour stands.
+
+**D10 — The mosaic publishes the display geometry; photoapp consumes it.**
+photoapp cannot open the compositor session, so it cannot ask the display
+anything. The mosaic writes `$PHOTO_FRAME_DIR/.frame-display.json` on start and
+whenever the output changes:
+
+```json
+{"width": 1920, "height": 1080, "updated": "2026-12-09T05:00:00+00:00"}
+```
+
+photoapp uses it to propose layouts whose tiles match the real screen. If the
+file is missing (mosaic has never run, or the frame is off), the API falls back
+to `1920x1080` and says so, rather than inventing a resolution silently.
+
+Two files rather than one: each is written by exactly one process, so no lock is
+needed and neither can clobber the other's keys. Both are dotfiles, so
+`find_images` already skips them and they never appear as photos.
+
 
 ## 3. Interfaces
 
@@ -143,6 +176,11 @@ def plan_rescan(old_files, new_files, slot_paths, total_cells, rng) -> list[tupl
 3. If more slots need filling than there are new files, fill them with random
    picks from `new_files` — never from removed paths.
 4. If nothing changed, return an empty list (caller does not redraw).
+5. Every scan also re-reads `.frame-layout.json` (D9). A changed grid, gap, or
+   background reconfigures the grid and refills the slots; an unreadable or
+   malformed file is ignored with a warning and the current layout stands.
+6. The mosaic writes `.frame-display.json` (D10) on start and whenever the
+   display geometry changes; it does not rewrite it on every scan.
 
 ### 3.4 `photoapp/app.py`
 
@@ -164,6 +202,47 @@ The mosaic and pir services run as the *desktop user*, because they need that
 session's `WAYLAND_DISPLAY`/`XDG_RUNTIME_DIR`. Running them as `photo-drop` or
 as a system user cannot reach the compositor.
 
+### 3.6 `photoapp` HTTP surface
+
+`POST /upload`, `GET /uploads` and `GET /files/{name}` keep their current
+contract. Three endpoints are new:
+
+| Method | Path | Contract |
+|---|---|---|
+| `DELETE` | `/api/photos/{name}` | Removes one photo. The name passes the same checks as `/files/{name}`: no dotfiles, no separators, no traversal outside the photo directory. Missing name → `404`. Success → `{"ok": true, "deleted": "<name>"}`. |
+| `GET` | `/api/settings` | `{"layout": {"grid", "gap", "background"}, "display": {"width", "height", "source"}, "options": [...]}`. `display.source` is `"mosaic"` when read from `.frame-display.json`, `"assumed"` when not. |
+| `PUT` | `/api/settings` | Body `{"grid", "gap", "background"}`. Validates each field, writes `.frame-layout.json` atomically, returns the same shape as `GET`. Invalid input → `400` with a message naming the field. |
+
+`options` is computed from the display geometry and lists candidate layouts:
+
+```json
+{"grid": "3x4", "rows": 3, "cols": 4, "cells": 12,
+ "tile": {"width": 464, "height": 345}, "aspect": [4, 3], "best_fit": true}
+```
+
+Best fit means the tile aspect closest to 4:3 (what the camera produces), among
+layouts whose tiles are at least `--min-tile-size` on both sides. `grid: "auto"`
+is always offered as one candidate, flagged `best_fit` only when it wins.
+
+Deletion is deliberately photoapp's job (D2): the mosaic only notices the file
+disappeared on its next scan, and `plan_rescan` already reassigns the slot.
+
+### 3.7 Web UI
+
+One page, no framework, no build step. A top menu switches three sections:
+**Upload**, **Photos**, **Layout**. The active section is in the URL hash so a
+reload lands back on it.
+
+- **Photos** — library newest-first, one delete control per photo behind a
+  confirmation step. On success the row goes away; on failure the error is
+  shown and the row stays.
+- **Layout** — shows the detected screen size and whether it came from the
+  mosaic or is assumed, lists the candidate layouts with their tile pixels,
+  marks the best fit, and offers a custom `ROWSxCOLS` field plus gap and
+  background. Saving `PUT`s the settings; the frame changes within one scan
+  interval (5 s) without a restart.
+
+
 ## 4. Resource budget (Pi 3 A+, 512 MB)
 
 | Component | Idle | Peak |
@@ -178,7 +257,7 @@ total or they are decoration.
 
 ## 5. Out of scope until separately specified
 
-- Photo management (delete, rotate, cull, albums, ordering).
+- Rotating, culling, albums, and ordering photos (deletion is in scope, §3.6).
 - Any web UI for the frame itself.
 - Original-file retention (uploads keep only the optimized derivative).
 - Multi-display, audio, or motion-triggered video.
