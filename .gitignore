@@ -1,0 +1,15 @@
+# macOS metadata that arrived with the source folders
+.DS_Store
+._*
+.AppleDouble
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+
+# Runtime state
+logs/
+*.jsonl

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover">
+<meta name="theme-color" content="#007aff">
+<title>Photo Drop</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>Photo Drop</h1>
+  <p class="sub">Choose up to <strong>20 photos</strong> from your library to upload.</p>
+</header>
+
+<main>
+  <section class="picker">
+    <label for="picker" class="picker-label" id="pickerLabel">Choose photos</label>
+    <input type="file" id="picker" accept="image/*" multiple>
+    <p class="hint" id="pickerHint">No files selected</p>
+  </section>
+
+  <section id="previewSection" class="preview-section hidden">
+    <div id="preview" class="preview"></div>
+    <button id="btn" disabled>Upload</button>
+    <div id="progressWrap" class="progress-wrap hidden">
+      <div class="progress-bar"><div id="progressFill"></div></div>
+      <p id="progressText" class="progress-text">0%</p>
+    </div>
+    <p id="status" class="status"></p>
+  </section>
+
+  <section class="gallery-section">
+    <h2>Recent Uploads</h2>
+    <div id="gallery" class="gallery"></div>
+  </section>
+</main>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

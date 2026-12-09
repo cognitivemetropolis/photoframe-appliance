@@ -1,0 +1,2 @@
+adafruit-blinka
+adafruit-circuitpython-sths34pf80

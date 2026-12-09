@@ -1,0 +1,399 @@
+import argparse
+import errno
+import logging
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Optional
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from PIL import Image, ImageOps, UnidentifiedImageError
+
+app = FastAPI(title="LAN Photo Drop")
+logger = logging.getLogger("photo-drop")
+
+APP_DIR = Path(__file__).resolve().parent
+DEFAULT_UPLOAD_DIR = Path.home() / ".cache" / "photo-drop"
+DEFAULT_FINAL_DIR = Path.home() / "Pictures"
+DEFAULT_HOST = "0.0.0.0"
+DEFAULT_PORT = 8080
+UPLOAD_ENV_VAR = "PHOTO_DROP_UPLOAD_DIR"
+FINAL_ENV_VAR = "PHOTO_DROP_FINAL_DIR"
+
+UPLOAD_DIR: Path = DEFAULT_UPLOAD_DIR  # overridden by main() or _startup() (env var)
+FINAL_DIR: Path = DEFAULT_FINAL_DIR
+_cli_upload_dir_set: bool = False  # True iff main() applied --upload-dir
+_cli_final_dir_set: bool = False
+STATIC_DIR = APP_DIR / "static"
+
+MAX_FILES_PER_REQUEST = 20
+MAX_TOTAL_BYTES = 500 * 1024 * 1024
+COPY_CHUNK_BYTES = 1024 * 1024
+HEIF_CONVERT_TIMEOUT_SECONDS = 180
+MAX_CONVERTED_BYTES = 500 * 1024
+MAX_MOSAIC_DIMENSION = 1920
+# Refuse pathological images before Pillow allocates enough memory to destabilize
+# a small host. Ordinary 12/24/48 MP phone photos remain accepted.
+Image.MAX_IMAGE_PIXELS = 50_000_000
+
+HEIC_SUFFIXES = {".heic", ".heif"}
+
+FILENAME_RE = re.compile(r"^[\w\-.\s]+$", re.UNICODE)
+
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+def _resolve_upload_dir(cli_value: Optional[str]) -> Path:
+    raw = cli_value or os.environ.get(UPLOAD_ENV_VAR) or str(DEFAULT_UPLOAD_DIR)
+    return Path(raw).expanduser().resolve()
+
+
+def _resolve_final_dir(cli_value: Optional[str]) -> Path:
+    raw = cli_value or os.environ.get(FINAL_ENV_VAR) or str(DEFAULT_FINAL_DIR)
+    return Path(raw).expanduser().resolve()
+
+
+def _unique_path(directory: Path, filename: str) -> Path:
+    candidate = directory / filename
+    if not candidate.exists():
+        return candidate
+    stem = Path(filename).stem
+    suffix = Path(filename).suffix
+    n = 1
+    while True:
+        candidate = directory / f"{stem}-{n}{suffix}"
+        if not candidate.exists():
+            return candidate
+        n += 1
+
+
+def _sanitize_filename(name: str) -> str:
+    name = Path(name).name.strip()
+    if not name:
+        return "upload"
+    if not FILENAME_RE.match(name):
+        name = re.sub(r"[^\w\-.\s]", "_", name, flags=re.UNICODE)
+    return name[:200] or "upload"
+
+
+async def _stream_upload(upload: UploadFile, destination: Path, remaining: int) -> int:
+    """Copy an upload without retaining the photo in the Python process."""
+    written = 0
+    try:
+        with destination.open("xb") as output:
+            while chunk := await upload.read(COPY_CHUNK_BYTES):
+                written += len(chunk)
+                if written > remaining:
+                    raise HTTPException(
+                        413,
+                        f"Total upload exceeds {MAX_TOTAL_BYTES // (1024 * 1024)} MB",
+                    )
+                output.write(chunk)
+    except BaseException:
+        destination.unlink(missing_ok=True)
+        raise
+    finally:
+        await upload.close()
+    return written
+
+
+def _convert_heif(source: Path, destination: Path, original_name: str) -> None:
+    converter = shutil.which("heif-convert")
+    if converter is None:
+        raise HTTPException(
+            503,
+            "HEIC conversion is unavailable; install the libheif-examples package",
+        )
+    try:
+        result = subprocess.run(
+            [converter, "-q", "90", str(source), str(destination)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=HEIF_CONVERT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise HTTPException(400, f"Timed out converting {original_name}") from exc
+    if result.returncode != 0 or not destination.is_file():
+        detail = (result.stderr or "conversion failed").strip().splitlines()[-1]
+        raise HTTPException(400, f"Failed to convert {original_name}: {detail}")
+
+
+def _resize(image: Image.Image, scale: float) -> Image.Image:
+    size = tuple(max(1, round(dimension * scale)) for dimension in image.size)
+    return image.resize(size, Image.Resampling.LANCZOS)
+
+
+def _save_jpeg_with_limit(image: Image.Image, destination: Path) -> None:
+    # Avoid copying an already-RGB image. On a small host, one unnecessary copy
+    # of a full-resolution phone photo can be hundreds of megabytes.
+    working = image if image.mode == "RGB" else image.convert("RGB")
+    while True:
+        for quality in (88, 82, 76, 70, 64, 58, 50, 42, 35):
+            working.save(
+                destination,
+                "JPEG",
+                quality=quality,
+                optimize=True,
+                progressive=True,
+            )
+            if destination.stat().st_size <= MAX_CONVERTED_BYTES:
+                return
+        if max(working.size) <= 320:
+            return
+        working = _resize(working, 0.82)
+
+
+def _save_png_with_limit(image: Image.Image, destination: Path) -> None:
+    working = image
+    while True:
+        working.save(destination, "PNG", optimize=True, compress_level=9)
+        if destination.stat().st_size <= MAX_CONVERTED_BYTES:
+            return
+        if max(working.size) <= 320:
+            # A palette is the final fallback for unusually noisy transparent PNGs.
+            working.convert("RGBA").quantize(
+                colors=128, method=Image.Quantize.FASTOCTREE
+            ).save(
+                destination, "PNG", optimize=True, compress_level=9
+            )
+            return
+        working = _resize(working, 0.82)
+
+
+def _optimize_image(source: Path, temporary_base: Path, original_name: str) -> tuple[Path, str]:
+    """Create a mosaic-sized JPEG or PNG no larger than 500 KiB."""
+    try:
+        with Image.open(source) as opened:
+            source_format = opened.format
+            # JPEG draft decoding avoids materializing all source pixels when the
+            # decoder supports downsampling during load.
+            if opened.format == "JPEG":
+                opened.draft("RGB", (MAX_MOSAIC_DIMENSION, MAX_MOSAIC_DIMENSION))
+            # Resize before applying EXIF orientation. exif_transpose() may make
+            # a full pixel copy, which previously allowed one large image to hit
+            # the systemd memory limit and SIGKILL the entire server. A square
+            # bounding box makes resize-then-rotate equivalent for our output.
+            opened.thumbnail(
+                (MAX_MOSAIC_DIMENSION, MAX_MOSAIC_DIMENSION),
+                Image.Resampling.LANCZOS,
+            )
+            image = ImageOps.exif_transpose(opened)
+            image.load()
+
+            has_alpha = image.mode in {"RGBA", "LA"} and image.getchannel("A").getextrema()[0] < 255
+            # Flat artwork usually compresses better and more cleanly as PNG;
+            # photographs get much better resolution per byte from JPEG.
+            sample = image.convert("RGB")
+            sample.thumbnail((128, 128))
+            is_flat_art = (
+                source_format == "PNG" and sample.getcolors(maxcolors=65) is not None
+            )
+
+            if has_alpha or is_flat_art:
+                destination = temporary_base.with_suffix(".optimized.png")
+                _save_png_with_limit(image, destination)
+                suffix = ".png"
+            else:
+                destination = temporary_base.with_suffix(".optimized.jpg")
+                _save_jpeg_with_limit(image, destination)
+                suffix = ".jpg"
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
+        raise HTTPException(400, f"Could not process {original_name}: {exc}") from exc
+
+    if destination.stat().st_size > MAX_CONVERTED_BYTES:
+        destination.unlink(missing_ok=True)
+        raise HTTPException(400, f"Could not reduce {original_name} below 500 KB")
+    return destination, suffix
+
+
+def _publish_file(source: Path, filename: str) -> Path:
+    """Atomically expose a completed file in the desktop Pictures directory."""
+    destination = _unique_path(FINAL_DIR, filename)
+    os.chmod(source, 0o644)
+    try:
+        os.replace(source, destination)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        fd, temporary_name = tempfile.mkstemp(prefix=".photo-drop-", dir=FINAL_DIR)
+        temporary = Path(temporary_name)
+        try:
+            with os.fdopen(fd, "wb") as output, source.open("rb") as input_file:
+                shutil.copyfileobj(input_file, output, COPY_CHUNK_BYTES)
+                output.flush()
+                os.fsync(output.fileno())
+            os.chmod(temporary, 0o644)
+            os.replace(temporary, destination)
+            source.unlink()
+        finally:
+            temporary.unlink(missing_ok=True)
+    return destination
+
+
+@app.on_event("startup")
+def _startup() -> None:
+    global UPLOAD_DIR, FINAL_DIR
+    if not _cli_upload_dir_set:
+        # CLI wasn't used (e.g., `uvicorn app:app` invocation); honor env var.
+        UPLOAD_DIR = _resolve_upload_dir(None)
+    if not _cli_final_dir_set:
+        FINAL_DIR = _resolve_final_dir(None)
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    FINAL_DIR.mkdir(parents=True, exist_ok=True)
+    logger.warning(
+        "Photo Drop paths: staging=%s completed=%s", UPLOAD_DIR, FINAL_DIR
+    )
+
+
+@app.get("/", response_class=HTMLResponse)
+def root() -> HTMLResponse:
+    return HTMLResponse((STATIC_DIR / "index.html").read_text(encoding="utf-8"))
+
+
+@app.get("/uploads")
+def list_uploads(limit: int = 50) -> JSONResponse:
+    if limit < 1:
+        limit = 1
+    if limit > 500:
+        limit = 500
+
+    items: list[dict] = []
+    if FINAL_DIR.exists():
+        files = sorted(
+            FINAL_DIR.iterdir(),
+            key=lambda path: path.stat().st_mtime,
+            reverse=True,
+        )
+        for f in files:
+            if not f.is_file() or f.name.startswith(".upload-"):
+                continue
+            st = f.stat()
+            items.append({
+                "filename": f.name,
+                "url": f"/files/{f.name}",
+                "size": st.st_size,
+                "modified": int(st.st_mtime),
+            })
+            if len(items) >= limit:
+                break
+    return JSONResponse({"uploads": items})
+
+
+@app.get("/files/{filename}")
+def serve_uploaded(filename: str):
+    if not FILENAME_RE.match(filename):
+        raise HTTPException(400, "Invalid path")
+    path = (FINAL_DIR / filename).resolve()
+    base = FINAL_DIR.resolve()
+    if not path.is_relative_to(base):
+        raise HTTPException(400, "Invalid path")
+    if not path.is_file():
+        raise HTTPException(404, "Not found")
+    return FileResponse(path)
+
+
+@app.post("/upload")
+async def upload(files: list[UploadFile] = File(...)):
+    if not files:
+        raise HTTPException(400, "No files provided")
+    if len(files) > MAX_FILES_PER_REQUEST:
+        raise HTTPException(413, f"Too many files (max {MAX_FILES_PER_REQUEST})")
+
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+    saved: list[dict] = []
+    total = 0
+    for upload_file in files:
+        orig_name = upload_file.filename or "upload"
+        clean_name = _sanitize_filename(orig_name)
+        suffix = Path(clean_name).suffix.lower()
+        fd, temporary_name = tempfile.mkstemp(prefix=".upload-", dir=UPLOAD_DIR)
+        os.close(fd)
+        temporary = Path(temporary_name)
+        temporary.unlink()  # _stream_upload uses exclusive creation.
+        converted_temporary: Optional[Path] = None
+        optimized_temporary: Optional[Path] = None
+        try:
+            total += await _stream_upload(
+                upload_file, temporary, MAX_TOTAL_BYTES - total
+            )
+            if suffix in HEIC_SUFFIXES:
+                converted_temporary = temporary.with_suffix(".jpg")
+                _convert_heif(temporary, converted_temporary, orig_name)
+                image_source = converted_temporary
+            else:
+                image_source = temporary
+            optimized_temporary, output_suffix = _optimize_image(
+                image_source, temporary, orig_name
+            )
+            out_path = _publish_file(
+                optimized_temporary, f"{Path(clean_name).stem}{output_suffix}"
+            )
+            saved.append({"original": orig_name, "saved_as": out_path.name})
+        finally:
+            temporary.unlink(missing_ok=True)
+            if converted_temporary is not None:
+                converted_temporary.unlink(missing_ok=True)
+            if optimized_temporary is not None:
+                optimized_temporary.unlink(missing_ok=True)
+
+    return {"ok": True, "count": len(saved), "saved": saved}
+
+
+def main(argv: Optional[list[str]] = None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="photo-drop",
+        description="LAN Photo Drop — mobile-first photo upload server.",
+    )
+    parser.add_argument(
+        "--final-dir",
+        default=None,
+        help=(
+            f"Directory for completed photos. "
+            f"Default: {DEFAULT_FINAL_DIR}, or ${FINAL_ENV_VAR} if set."
+        ),
+    )
+    parser.add_argument(
+        "--upload-dir",
+        default=None,
+        help=(
+            f"Directory to save uploaded photos. "
+            f"Default: {DEFAULT_UPLOAD_DIR}, or ${UPLOAD_ENV_VAR} if set."
+        ),
+    )
+    parser.add_argument(
+        "--host",
+        default=DEFAULT_HOST,
+        help=f"Bind host (default: {DEFAULT_HOST}).",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=DEFAULT_PORT,
+        help=f"Bind port (default: {DEFAULT_PORT}).",
+    )
+    args = parser.parse_args(argv)
+
+    global UPLOAD_DIR, FINAL_DIR, _cli_upload_dir_set, _cli_final_dir_set
+    if args.upload_dir is not None:
+        UPLOAD_DIR = _resolve_upload_dir(args.upload_dir)
+        _cli_upload_dir_set = True
+    if args.final_dir is not None:
+        FINAL_DIR = _resolve_final_dir(args.final_dir)
+        _cli_final_dir_set = True
+
+    import uvicorn
+    uvicorn.run(app, host=args.host, port=args.port)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

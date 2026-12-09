@@ -1,0 +1,15 @@
+[Unit]
+Description=STHS34PF80 IR presence monitor
+Wants=graphical.target
+After=graphical.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/pi/pir-sensor
+ExecStart=/home/pi/pir-sensor/.venv/bin/python /home/pi/pir-sensor/pir_monitor.py --sensor sths34pf80 --detection presence --display-control wlr-randr --display-output HDMI-A-1 --sleep-delay 30 --log-jsonl /home/pi/pir-sensor/logs/pir-events.jsonl
+Restart=always
+RestartSec=5
+User=pi
+
+[Install]
+WantedBy=multi-user.target
