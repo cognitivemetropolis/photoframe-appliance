@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import enum
 import json
 import os
 import queue
@@ -54,65 +55,186 @@ def write_event(event: Event, jsonl_path: Optional[Path]) -> None:
         handle.write(json.dumps(record, separators=(",", ":")) + "\n")
 
 
+class DisplayAction(enum.Enum):
+    """A display command the policy has decided on."""
+
+    WAKE = "wake"
+    SLEEP = "sleep"
+
+
+class DisplayPolicy:
+    """Decide wake and sleep transitions from presence events and time alone.
+
+    The policy never runs a command and never reads the clock: callers pass
+    ``now``, which is what makes the whole state machine testable without
+    hardware.
+    """
+
+    def __init__(self, sleep_delay: float, enabled: bool = True) -> None:
+        self.sleep_delay = max(0.0, float(sleep_delay))
+        self.enabled = enabled
+        self._awake = False
+        self._deadline: Optional[float] = None
+
+    def _get_awake(self) -> bool:
+        return self._awake
+
+    awake = property(_get_awake)
+
+    def on_presence(
+        self, detected: bool, now: float
+    ) -> Optional[DisplayAction]:
+        if not self.enabled:
+            return None
+        if detected:
+            self._deadline = None
+            if self._awake:
+                return None
+            self._awake = True
+            return DisplayAction.WAKE
+        if self.sleep_delay <= 0:
+            if not self._awake:
+                return None
+            self._awake = False
+            self._deadline = None
+            return DisplayAction.SLEEP
+        self._deadline = now + self.sleep_delay
+        return None
+
+    def on_activity(self, now: float) -> Optional[DisplayAction]:
+        if not self.enabled:
+            return None
+        action = None
+        if not self._awake:
+            self._awake = True
+            action = DisplayAction.WAKE
+        if self.sleep_delay > 0:
+            self._deadline = now + self.sleep_delay
+        return action
+
+    def tick(self, now: float) -> Optional[DisplayAction]:
+        if not self.enabled or self._deadline is None:
+            return None
+        if now < self._deadline:
+            return None
+        self._deadline = None
+        self._awake = False
+        return DisplayAction.SLEEP
+
+
+def parse_wlr_output(text: str, output_name: str) -> tuple[bool, Optional[str]]:
+    """Return (enabled, mode) for one output from ``wlr-randr --json``."""
+    try:
+        document = json.loads(text)
+    except (TypeError, ValueError):
+        return False, None
+    if not isinstance(document, list):
+        return False, None
+    for output in document:
+        if not isinstance(output, dict) or output.get("name") != output_name:
+            continue
+        if not output.get("enabled"):
+            return False, None
+        mode = output.get("current_mode")
+        if isinstance(mode, dict):
+            try:
+                return True, f"{int(mode['width'])}x{int(mode['height'])}"
+            except (KeyError, TypeError, ValueError):
+                return True, None
+        # Some wlr-randr builds report the active mode only inside "modes".
+        modes = output.get("modes")
+        if isinstance(modes, list):
+            for candidate in modes:
+                if not isinstance(candidate, dict) or not candidate.get("current"):
+                    continue
+                try:
+                    return True, f"{int(candidate['width'])}x{int(candidate['height'])}"
+                except (KeyError, TypeError, ValueError):
+                    return True, None
+        return True, None
+    return False, None
+
+
 class DisplayController:
     def __init__(self, args: argparse.Namespace):
         self.args = args
-        self.sleep_deadline: Optional[float] = None
+        self.policy = DisplayPolicy(
+            sleep_delay=args.sleep_delay,
+            enabled=args.display_control != "none",
+        )
         self.sleep_context: Optional[Event] = None
 
     def handle_motion(self, event: Event, jsonl_path: Optional[Path]) -> None:
-        if self.args.display_control == "none":
+        detected = event.state.endswith("_started")
+        action = self.policy.on_presence(detected, time.monotonic())
+        if action is not None:
+            self._apply(action, event, jsonl_path)
             return
-
-        if event.state.endswith("_started"):
-            self.sleep_deadline = None
-            self.sleep_context = None
-            self.wake(event, jsonl_path)
+        if detected:
             return
-
-        if self.args.sleep_delay <= 0:
-            self.sleep(event, jsonl_path)
-        else:
-            self.schedule_sleep(event)
-
-    def handle_keyboard_activity(self, event: Event, jsonl_path: Optional[Path]) -> None:
-        if self.args.display_control == "none":
-            return
-
-        self.sleep_deadline = None
-        self.sleep_context = None
-        self.wake(event, jsonl_path)
+        self.sleep_context = event
         if self.args.sleep_delay > 0:
-            self.schedule_sleep(
-                Event("keyboard_idle", event.source, utc_now(), event.pin)
+            print(
+                f"Display sleep scheduled in {self.args.sleep_delay:.0f}s.",
+                flush=True,
             )
 
-    def schedule_sleep(self, event: Event) -> None:
-        self.sleep_deadline = time.monotonic() + self.args.sleep_delay
-        self.sleep_context = event
-        print(
-            f"Display sleep scheduled in {self.args.sleep_delay:.0f}s.",
-            flush=True,
-        )
+    def handle_idle(self, event: Event, jsonl_path: Optional[Path]) -> None:
+        """Nobody has been seen yet (startup); arm the sleep deadline."""
+        self.handle_motion(event, jsonl_path)
+
+    def handle_keyboard_activity(
+        self, event: Event, jsonl_path: Optional[Path]
+    ) -> None:
+        action = self.policy.on_activity(time.monotonic())
+        if action is not None:
+            self._apply(action, event, jsonl_path)
+        if self.args.sleep_delay > 0:
+            self.sleep_context = Event(
+                "keyboard_idle", event.source, utc_now(), event.pin
+            )
+            print(
+                f"Display sleep scheduled in {self.args.sleep_delay:.0f}s.",
+                flush=True,
+            )
 
     def tick(self, jsonl_path: Optional[Path]) -> None:
-        if self.sleep_deadline is None:
+        action = self.policy.tick(time.monotonic())
+        if action is not DisplayAction.SLEEP:
             return
-
-        if time.monotonic() < self.sleep_deadline:
-            return
-
-        self.sleep_deadline = None
-        event = self.sleep_context
+        event = self.sleep_context or Event("display_idle", "display", utc_now())
         self.sleep_context = None
-        if event is not None:
-            self.sleep(event, jsonl_path)
+        self._apply(action, event, jsonl_path)
+
+    def _apply(
+        self,
+        action: DisplayAction,
+        context: Event,
+        jsonl_path: Optional[Path],
+    ) -> None:
+        if action is DisplayAction.WAKE:
+            self.wake(context, jsonl_path)
+        else:
+            self.sleep(context, jsonl_path)
 
     def wake(self, event: Event, jsonl_path: Optional[Path]) -> None:
         self._run("on", event, jsonl_path, "display_wake")
 
     def sleep(self, event: Event, jsonl_path: Optional[Path]) -> None:
         self._run("off", event, jsonl_path, "display_sleep")
+
+    def environment(self) -> Optional[dict[str, str]]:
+        if self.args.display_control in ("xset", "xrandr"):
+            env = os.environ.copy()
+            env["DISPLAY"] = self.args.x_display
+            env["XAUTHORITY"] = self.args.xauthority
+            return env
+        if self.args.display_control == "wlr-randr":
+            env = os.environ.copy()
+            env["XDG_RUNTIME_DIR"] = self.args.xdg_runtime_dir
+            env["WAYLAND_DISPLAY"] = self.args.wayland_display
+            return env
+        return None
 
     def _run(
         self,
@@ -125,15 +247,7 @@ class DisplayController:
         if not command:
             return
 
-        env = None
-        if self.args.display_control in ("xset", "xrandr"):
-            env = os.environ.copy()
-            env["DISPLAY"] = self.args.x_display
-            env["XAUTHORITY"] = self.args.xauthority
-        elif self.args.display_control == "wlr-randr":
-            env = os.environ.copy()
-            env["XDG_RUNTIME_DIR"] = self.args.xdg_runtime_dir
-            env["WAYLAND_DISPLAY"] = self.args.wayland_display
+        env = self.environment()
 
         try:
             subprocess.run(
@@ -342,7 +456,10 @@ def run_gpio(args: argparse.Namespace) -> int:
             write_event(initial_event, args.log_jsonl)
             display.handle_motion(initial_event, args.log_jsonl)
         elif display.args.display_control != "none":
-            display.schedule_sleep(Event("motion_idle", source, utc_now(), args.pin))
+            display.handle_idle(
+                Event("motion_idle", source, utc_now(), args.pin), args.log_jsonl
+            )
+
 
         using_edge_detection = False
         if args.gpio_mode in ("auto", "edge"):
@@ -494,8 +611,9 @@ def run_sths34pf80(args: argparse.Namespace) -> int:
                         write_event(event, args.log_jsonl)
                         display.handle_motion(event, args.log_jsonl)
                     elif display.args.display_control != "none":
-                        display.schedule_sleep(
-                            Event(f"{event_kind}_idle", source, utc_now())
+                        display.handle_idle(
+                            Event(f"{event_kind}_idle", source, utc_now()),
+                            args.log_jsonl,
                         )
                 elif detected != last_state and now - last_emit >= args.debounce:
                     last_state = detected
@@ -516,6 +634,75 @@ def run_sths34pf80(args: argparse.Namespace) -> int:
     finally:
         keyboard.close()
 
+    return 0
+
+
+def detect_session_type() -> str:
+    """Best-effort answer to 'which display server am I talking to?'."""
+    explicit = os.environ.get("XDG_SESSION_TYPE", "").strip().lower()
+    if explicit in ("wayland", "x11"):
+        return explicit
+    if os.environ.get("WAYLAND_DISPLAY"):
+        return "wayland"
+    if os.environ.get("DISPLAY"):
+        return "x11"
+    return "unknown"
+
+
+def run_display_probe(args: argparse.Namespace) -> int:
+    """Print what the monitor would run and what the output currently is."""
+    controller = DisplayController(args)
+    print(f"Session type: {detect_session_type()}")
+    print(f"Display control backend: {args.display_control}")
+    print(f"Output name: {args.display_output}")
+
+    for action in ("on", "off"):
+        command = controller._command(action)
+        rendered = " ".join(shlex.quote(part) for part in command) or "(none)"
+        print(f"Command for {action}: {rendered}")
+
+    if args.display_control == "wlr-randr":
+        try:
+            completed = subprocess.run(
+                ["wlr-randr", "--json"],
+                check=False,
+                timeout=args.display_timeout,
+                env=controller.environment(),
+                capture_output=True,
+                text=True,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"Current output state: could not query wlr-randr ({exc})")
+            return 1
+        enabled, mode = parse_wlr_output(completed.stdout or "", args.display_output)
+        print(f"Current output state: enabled={enabled} mode={mode}")
+        if completed.returncode != 0:
+            print(f"wlr-randr exited {completed.returncode}: {completed.stderr.strip()}")
+            return 1
+        return 0
+
+    if args.display_control == "xrandr":
+        try:
+            completed = subprocess.run(
+                ["xrandr", "--query"],
+                check=False,
+                timeout=args.display_timeout,
+                env=controller.environment(),
+                capture_output=True,
+                text=True,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"Current output state: could not query xrandr ({exc})")
+            return 1
+        for line in (completed.stdout or "").splitlines():
+            if line.split(maxsplit=1)[0:1] == [args.display_output]:
+                print(f"Current output state: {line.strip()}")
+                break
+        else:
+            print(f"Current output state: {args.display_output} not found")
+        return 0 if completed.returncode == 0 else 1
+
+    print("Current output state: not queryable for this backend")
     return 0
 
 
@@ -651,6 +838,14 @@ def parse_args() -> argparse.Namespace:
         help="Custom sleep command when using --display-control command.",
     )
     parser.add_argument(
+        "--display-probe",
+        action="store_true",
+        help=(
+            "Print the detected session type, the exact display commands, and "
+            "the current output state, then exit."
+        ),
+    )
+    parser.add_argument(
         "--mock",
         action="store_true",
         help="Generate fake events without accessing GPIO hardware.",
@@ -666,6 +861,8 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    if args.display_probe:
+        return run_display_probe(args)
     if args.mock:
         return run_mock(args)
     if args.sensor == "gpio":

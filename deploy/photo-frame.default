@@ -1,0 +1,6 @@
+# Shared configuration for the photo frame units.
+# Installed as /etc/default/photo-frame and sourced by every unit, so the
+# uploader, the mosaic and any future component agree on one photo directory.
+
+# The single source of truth (SPEC D1). Flat directory; no dated subfolders.
+PHOTO_FRAME_DIR=/home/pi/Pictures

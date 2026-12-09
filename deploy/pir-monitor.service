@@ -5,11 +5,18 @@ After=graphical.target
 
 [Service]
 Type=simple
+# Must be the user who owns the Wayland session (SPEC 3.5); the compositor's
+# socket is not reachable from another account.
+User=pi
 WorkingDirectory=/home/pi/pir-sensor
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=WAYLAND_DISPLAY=wayland-0
 ExecStart=/home/pi/pir-sensor/.venv/bin/python /home/pi/pir-sensor/pir_monitor.py --sensor sths34pf80 --detection presence --display-control wlr-randr --display-output HDMI-A-1 --sleep-delay 30 --log-jsonl /home/pi/pir-sensor/logs/pir-events.jsonl
 Restart=always
 RestartSec=5
-User=pi
+# Idle and peak are both ~25 MB.
+MemoryHigh=40M
+MemoryMax=80M
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=graphical.target

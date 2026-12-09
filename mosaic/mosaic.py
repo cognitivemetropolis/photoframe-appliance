@@ -80,6 +80,54 @@ def best_grid(target_images, width, height, gap, min_tile_size):
     return rows, cols, rows * cols, tile_width, tile_height
 
 
+def plan_rescan(old_files, new_files, slot_paths, total_cells, rng):
+    """Slot assignments to apply after a directory rescan.
+
+    Removed images lose their slot first, empty slots are filled next, and any
+    file that appeared since the last scan is shown immediately. Random
+    replacement picks only ever come from the current directory listing, never
+    from a path that has been deleted.
+    """
+    old_set = set(old_files)
+    new_set = set(new_files)
+    if old_set == new_set:
+        return []
+
+    pool = list(dict.fromkeys(new_files))
+    if not pool:
+        return []
+
+    pending = [path for path in pool if path not in old_set]
+    removed = old_set - new_set
+
+    stale = [
+        index
+        for index, path in enumerate(slot_paths[:total_cells])
+        if path is not None and path in removed
+    ]
+    empty = [
+        index
+        for index in range(total_cells)
+        if index >= len(slot_paths) or slot_paths[index] is None
+    ]
+    slots = stale + empty
+
+    if len(pending) > len(slots):
+        reserved = set(slots)
+        remaining = [index for index in range(total_cells) if index not in reserved]
+        rng.shuffle(remaining)
+        slots.extend(remaining[: len(pending) - len(slots)])
+
+    plan = []
+    for slot_index in slots:
+        if pending:
+            path = pending.pop(0)
+        else:
+            path = rng.choice(pool)
+        plan.append((slot_index, path))
+    return plan
+
+
 def load_cropped_pixmap(path, target_size):
     """Load an image, crop-fill it to the target tile size, and return a pixmap."""
     reader = QImageReader(str(path))
@@ -140,7 +188,10 @@ class MosaicApp(QWidget):
         self.load_images()
         self.configure_grid()
         self.fill_initial_slots()
-        self.draw_mosaic()
+        if self.all_image_files:
+            self.draw_mosaic()
+        else:
+            self.show_waiting()
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh_some_tiles)
@@ -171,62 +222,68 @@ class MosaicApp(QWidget):
     def load_images(self):
         self.all_image_files = find_images(self.image_dir)
         if not self.all_image_files:
-            print("No valid image files found in the directory.")
-            sys.exit(1)
+            print("No image files found yet; waiting for uploads.")
+            return
 
         print(f"Found {len(self.all_image_files)} images in directory tree.")
 
     def rescan_images(self):
         """Update the live image pool when files are added or removed."""
         scanned_files = find_images(self.image_dir)
-        old_files = set(self.all_image_files)
-        new_files = set(scanned_files)
-        added_files = sorted(new_files - old_files)
-        removed_files = old_files - new_files
-
-        if not added_files and not removed_files:
+        if scanned_files == self.all_image_files:
             return
 
+        plan = plan_rescan(
+            self.all_image_files,
+            scanned_files,
+            self.slot_paths,
+            self.total_cells,
+            random,
+        )
+        print(f"Rescan: {len(scanned_files)} image(s) on disk.")
         self.all_image_files = scanned_files
-        if added_files:
-            print(f"Found {len(added_files)} new image(s).")
-        if removed_files:
-            print(f"Removed {len(removed_files)} missing image(s) from the pool.")
 
         if not self.all_image_files:
             print("No images currently available; waiting for new files.")
+            self.slots = []
+            self.slot_paths = []
+            self.show_waiting()
             return
 
-        # Show newly discovered images promptly instead of waiting for chance to
-        # select one during an ordinary randomized refresh.
-        candidates = added_files[:]
-        stale_slots = [
-            index
-            for index, path in enumerate(self.slot_paths)
-            if path is not None and path in removed_files
-        ]
-        slot_indexes = stale_slots[:]
-        remaining_slots = [
-            index for index in range(self.total_cells) if index not in slot_indexes
-        ]
-        random.shuffle(remaining_slots)
-        slot_indexes.extend(remaining_slots[: max(0, len(candidates) - len(slot_indexes))])
+        # A frame that started before the first upload has no slot lists yet.
+        if len(self.slots) < self.total_cells:
+            missing = self.total_cells - len(self.slots)
+            self.slots.extend([QPixmap()] * missing)
+            self.slot_paths.extend([None] * missing)
 
-        for slot_index in slot_indexes:
-            if candidates:
-                path = candidates.pop(0)
-                pixmap = load_cropped_pixmap(
-                    path, QSize(self.tile_width, self.tile_height)
-                )
-                if pixmap.isNull():
-                    path, pixmap = self.random_tile()
-            else:
+        for slot_index, path in plan:
+            pixmap = load_cropped_pixmap(
+                path, QSize(self.tile_width, self.tile_height)
+            )
+            if pixmap.isNull():
                 path, pixmap = self.random_tile()
             self.slot_paths[slot_index] = path
             self.slots[slot_index] = pixmap
 
-        if slot_indexes:
+        if plan:
             self.draw_mosaic()
+
+    def show_waiting(self):
+        """Draw the empty-state panel; an empty directory is not a crash."""
+        canvas = QImage(
+            self.display_size.width(),
+            self.display_size.height(),
+            QImage.Format_RGB32,
+        )
+        canvas.fill(self.background)
+        painter = QPainter(canvas)
+        painter.setPen(QColor("white"))
+        font = painter.font()
+        font.setPointSize(max(12, self.display_size.height() // 36))
+        painter.setFont(font)
+        painter.drawText(canvas.rect(), Qt.AlignCenter, "Waiting for photos")
+        painter.end()
+        self.label.setPixmap(QPixmap.fromImage(canvas))
 
     def configure_grid(self):
         (
@@ -253,6 +310,8 @@ class MosaicApp(QWidget):
     def fill_initial_slots(self):
         self.slots = []
         self.slot_paths = []
+        if not self.all_image_files:
+            return
         for _ in range(self.total_cells):
             path, pixmap = self.random_tile()
             self.slot_paths.append(path)

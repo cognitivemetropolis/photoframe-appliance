@@ -1,0 +1,30 @@
+[Unit]
+Description=LAN Photo Drop
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=photo-drop
+Group=photo-drop
+WorkingDirectory=/opt/photo-drop
+EnvironmentFile=/etc/default/photo-frame
+# Pass the photo directory as a command-line argument so the effective
+# configuration is visible in `systemctl status` and a stale home directory can
+# never silently become the photo library.
+ExecStart=/usr/bin/python3 /opt/photo-drop/app.py --upload-dir ${PHOTO_DROP_UPLOAD_DIR} --final-dir ${PHOTO_FRAME_DIR} --host 0.0.0.0 --port 8080
+Restart=on-failure
+RestartSec=5
+# Peak is ~250 MB while one 48 MP HEIC is converted. On a 512 MB board the OOM
+# killer fires before a 600M limit is ever reached, so the limits sit below the
+# physical total to act as a throttle rather than decoration.
+MemoryHigh=250M
+MemoryMax=400M
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=false
+ReadWritePaths=/var/lib/photo-drop/uploads /home
+
+[Install]
+WantedBy=multi-user.target

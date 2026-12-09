@@ -1,0 +1,119 @@
+"""PhotoApp behaviour, exercised through the real HTTP surface."""
+
+import importlib.util
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+PHOTOAPP = Path(__file__).resolve().parents[1] / "app.py"
+
+
+@pytest.fixture
+def app_module(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("photoapp_app", PHOTOAPP)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.UPLOAD_DIR = tmp_path / "staging"
+    module.FINAL_DIR = tmp_path / "photos"
+    module.UPLOAD_DIR.mkdir()
+    module.FINAL_DIR.mkdir()
+    return module
+
+
+@pytest.fixture
+def client(app_module):
+    return TestClient(app_module.app)
+
+
+def make_png(path, size=(64, 48), color=(30, 120, 200)):
+    Image.new("RGB", size, color).save(path, "PNG")
+    return path
+
+
+def upload(client, path, name=None, content_type="image/png"):
+    with open(path, "rb") as handle:
+        return client.post(
+            "/upload",
+            files={"files": (name or path.name, handle, content_type)},
+        )
+
+
+def test_upload_stores_image_and_lists_it(client, app_module, tmp_path):
+    image = make_png(tmp_path / "beach.png")
+    response = upload(client, image)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["count"] == 1
+    stored = app_module.FINAL_DIR / body["saved"][0]["saved_as"]
+    assert stored.is_file()
+
+    listing = client.get("/uploads").json()["uploads"]
+    assert [item["filename"] for item in listing] == [stored.name]
+    assert listing[0]["url"] == f"/files/{stored.name}"
+
+    served = client.get(listing[0]["url"])
+    assert served.status_code == 200
+
+
+def test_upload_rejects_appledouble_names(client, app_module, tmp_path):
+    image = make_png(tmp_path / "photo.png")
+    response = upload(client, image, name="._photo.png")
+    assert response.status_code == 400
+    assert list(app_module.FINAL_DIR.iterdir()) == []
+
+
+def test_upload_rejects_dotfiles(client, app_module, tmp_path):
+    image = make_png(tmp_path / "photo.png")
+    assert upload(client, image, name=".hidden.png").status_code == 400
+    assert list(app_module.FINAL_DIR.iterdir()) == []
+
+
+def test_upload_rejects_non_image(client, app_module, tmp_path):
+    junk = tmp_path / "notes.png"
+    junk.write_text("this is not an image")
+    assert upload(client, junk).status_code == 400
+    assert list(app_module.FINAL_DIR.iterdir()) == []
+
+
+def test_gallery_ignores_non_image_files(client, app_module):
+    (app_module.FINAL_DIR / "README.txt").write_text("not a photo")
+    (app_module.FINAL_DIR / "._stray.jpg").write_bytes(b"junk")
+    image = make_png(app_module.FINAL_DIR / "kept.png")
+    assert image.is_file()
+    listing = client.get("/uploads").json()["uploads"]
+    assert [item["filename"] for item in listing] == ["kept.png"]
+
+
+def test_file_route_blocks_path_traversal(client, app_module):
+    (app_module.FINAL_DIR.parent / "secret.txt").write_text("secret")
+    for attack in ("..%2Fsecret.txt", "%2e%2e%2Fsecret.txt", "..%5Csecret.txt"):
+        response = client.get(f"/files/{attack}")
+        assert response.status_code in (400, 404), attack
+
+
+def test_file_route_missing_file_is_404(client):
+    assert client.get("/files/nope.jpg").status_code == 404
+
+
+def test_final_dir_reads_photo_frame_dir(app_module, monkeypatch, tmp_path):
+    target = tmp_path / "frame"
+    monkeypatch.setenv("PHOTO_FRAME_DIR", str(target))
+    assert app_module._resolve_final_dir(None) == target.resolve()
+
+
+def test_final_dir_accepts_legacy_variable(app_module, monkeypatch, tmp_path):
+    target = tmp_path / "legacy"
+    monkeypatch.delenv("PHOTO_FRAME_DIR", raising=False)
+    monkeypatch.setenv("PHOTO_DROP_FINAL_DIR", str(target))
+    assert app_module._resolve_final_dir(None) == target.resolve()
+
+
+def test_final_dir_prefers_photo_frame_dir(app_module, monkeypatch, tmp_path):
+    primary = tmp_path / "primary"
+    legacy = tmp_path / "legacy"
+    monkeypatch.setenv("PHOTO_FRAME_DIR", str(primary))
+    monkeypatch.setenv("PHOTO_DROP_FINAL_DIR", str(legacy))
+    assert app_module._resolve_final_dir(None) == primary.resolve()
+

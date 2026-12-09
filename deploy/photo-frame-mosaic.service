@@ -1,0 +1,28 @@
+[Unit]
+Description=Photo frame mosaic kiosk
+# Runs inside the desktop session: the kiosk needs that session's Wayland
+# socket and runtime directory, which no system user can reach.
+After=graphical.target
+Wants=graphical.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/opt/photo-frame-mosaic
+EnvironmentFile=/etc/default/photo-frame
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=WAYLAND_DISPLAY=wayland-0
+Environment=QT_QPA_PLATFORM=wayland
+ExecStart=/usr/bin/python3 /opt/photo-frame-mosaic/mosaic.py ${PHOTO_FRAME_DIR}
+# An empty or unreadable directory is a waiting panel, not an exit (SPEC D3);
+# restart as a safety net only.
+Restart=always
+RestartSec=10
+# Idle ~70 MB, ~120 MB during a rescan. Keep the ceiling well under the
+# 512 MB the board actually has.
+MemoryHigh=110M
+MemoryMax=200M
+NoNewPrivileges=true
+
+[Install]
+WantedBy=graphical.target

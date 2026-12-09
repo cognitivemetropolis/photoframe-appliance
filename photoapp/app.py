@@ -24,7 +24,10 @@ DEFAULT_FINAL_DIR = Path.home() / "Pictures"
 DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 8080
 UPLOAD_ENV_VAR = "PHOTO_DROP_UPLOAD_DIR"
-FINAL_ENV_VAR = "PHOTO_DROP_FINAL_DIR"
+FINAL_ENV_VAR = "PHOTO_FRAME_DIR"
+# Older installs used a separate variable; still honoured, lowest priority.
+LEGACY_FINAL_ENV_VARS = ("PHOTO_DROP_FINAL_DIR",)
+
 
 UPLOAD_DIR: Path = DEFAULT_UPLOAD_DIR  # overridden by main() or _startup() (env var)
 FINAL_DIR: Path = DEFAULT_FINAL_DIR
@@ -43,6 +46,17 @@ MAX_MOSAIC_DIMENSION = 1920
 Image.MAX_IMAGE_PIXELS = 50_000_000
 
 HEIC_SUFFIXES = {".heic", ".heif"}
+SUPPORTED_IMAGE_SUFFIXES = {
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".bmp",
+    ".gif",
+    ".tif",
+    ".tiff",
+    ".webp",
+}
+
 
 FILENAME_RE = re.compile(r"^[\w\-.\s]+$", re.UNICODE)
 
@@ -55,7 +69,13 @@ def _resolve_upload_dir(cli_value: Optional[str]) -> Path:
 
 
 def _resolve_final_dir(cli_value: Optional[str]) -> Path:
-    raw = cli_value or os.environ.get(FINAL_ENV_VAR) or str(DEFAULT_FINAL_DIR)
+    raw = cli_value or os.environ.get(FINAL_ENV_VAR)
+    if not raw:
+        for legacy in LEGACY_FINAL_ENV_VARS:
+            raw = os.environ.get(legacy)
+            if raw:
+                break
+    raw = raw or str(DEFAULT_FINAL_DIR)
     return Path(raw).expanduser().resolve()
 
 
@@ -274,7 +294,11 @@ def list_uploads(limit: int = 50) -> JSONResponse:
             reverse=True,
         )
         for f in files:
-            if not f.is_file() or f.name.startswith(".upload-"):
+            if not f.is_file():
+                continue
+            if f.name.startswith("."):
+                continue
+            if f.suffix.lower() not in SUPPORTED_IMAGE_SUFFIXES:
                 continue
             st = f.stat()
             items.append({
@@ -307,6 +331,12 @@ async def upload(files: list[UploadFile] = File(...)):
         raise HTTPException(400, "No files provided")
     if len(files) > MAX_FILES_PER_REQUEST:
         raise HTTPException(413, f"Too many files (max {MAX_FILES_PER_REQUEST})")
+
+    # Reject hidden and AppleDouble names before anything reaches the disk.
+    for upload_file in files:
+        candidate = _sanitize_filename(upload_file.filename or "upload")
+        if candidate.startswith("."):
+            raise HTTPException(400, "Hidden file names are not accepted")
 
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
