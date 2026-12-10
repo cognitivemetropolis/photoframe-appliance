@@ -1,0 +1,178 @@
+#!/bin/sh
+set -eu
+
+# An imaged card is provisioned once, then re-provisioned after every base-image
+# security update. Keep every OS step safe to repeat so recovery stays boring.
+
+if [ "$(id -u)" -ne 0 ]; then
+    printf '%s\n' 'provision-os: run this script as root (for example, with sudo).' >&2
+    exit 1
+fi
+
+SCRIPT_DIR=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
+REPO_DIR=$(CDPATH= cd -P "$SCRIPT_DIR/.." && pwd)
+APPLIANCE_USER=timpatrick
+VENV_DIR=$REPO_DIR/.venv
+
+fail()
+{
+    printf 'provision-os: %s\n' "$*" >&2
+    exit 1
+}
+
+sensor_answers()
+{
+    sensor_scan=$(i2cdetect -y 1 0x5a 0x5a 2>/dev/null) || return 1
+    case "$sensor_scan" in
+        *' 5a'*|*' UU'*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Stage 1: packages
+# Install packages by name so apt failures identify the item that needs attention.
+printf '\n%s\n' '== Stage 1/5: packages =='
+apt-get update || fail 'apt-get update failed.'
+
+for package in \
+    python3-venv \
+    python3-pyqt5 \
+    grim \
+    wlr-randr \
+    i2c-tools \
+    logrotate
+do
+    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$package"; then
+        fail "apt failed to install package: $package"
+    fi
+done
+
+for package in python3-full python3-dev; do
+    if apt-cache show "$package" >/dev/null 2>&1; then
+        if ! DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$package"; then
+            fail "apt failed to install package: $package"
+        fi
+    else
+        printf 'Optional package is not available from apt: %s (skipping).\n' "$package"
+    fi
+done
+
+# Stage 2: groups
+# Supplementary groups are applied without replacing the account's existing memberships.
+printf '\n%s\n' '== Stage 2/5: groups =='
+if ! getent passwd "$APPLIANCE_USER" >/dev/null 2>&1; then
+    fail "required user does not exist: $APPLIANCE_USER (this script deliberately does not create users)."
+fi
+
+for group in i2c gpio video render dialout audio; do
+    if ! getent group "$group" >/dev/null 2>&1; then
+        fail "required group does not exist: $group"
+    fi
+    current_groups=$(id -nG "$APPLIANCE_USER") || fail "could not read groups for $APPLIANCE_USER"
+    case " $current_groups " in
+        *" $group "*)
+            printf '%s is already in group %s.\n' "$APPLIANCE_USER" "$group"
+            ;;
+        *)
+            usermod -a -G "$group" "$APPLIANCE_USER" || fail "could not add $APPLIANCE_USER to group $group"
+            printf 'Added %s to group %s.\n' "$APPLIANCE_USER" "$group"
+            ;;
+    esac
+done
+
+# Stage 3: i2c
+# The presence monitor is optional at runtime; missing hardware must not block photo uploads.
+printf '\n%s\n' '== Stage 3/5: i2c =='
+I2C_CONFIG=/boot/firmware/config.txt
+i2c_enabled=0
+if [ -f "$I2C_CONFIG" ] && grep -Eq '^[[:space:]]*dtparam=i2c_arm=on([,[:space:]]|$)' "$I2C_CONFIG"; then
+    i2c_enabled=1
+fi
+
+if [ "$i2c_enabled" -eq 1 ]; then
+    printf 'I2C is already enabled in %s.\n' "$I2C_CONFIG"
+elif command -v raspi-config >/dev/null 2>&1; then
+    raspi-config nonint do_i2c 0 || fail 'raspi-config could not enable I2C.'
+    printf '%s\n' 'Enabled I2C with raspi-config.'
+else
+    [ -f "$I2C_CONFIG" ] || fail "raspi-config is absent and config file is missing: $I2C_CONFIG"
+    if grep -Eq '^[[:space:]]*dtparam=i2c_arm=' "$I2C_CONFIG"; then
+        fail "raspi-config is absent and $I2C_CONFIG has an existing I2C setting that needs manual review."
+    fi
+    printf '\n%s\n' 'dtparam=i2c_arm=on' >> "$I2C_CONFIG" || fail "could not update $I2C_CONFIG"
+    printf 'Enabled I2C by adding dtparam=i2c_arm=on to %s.\n' "$I2C_CONFIG"
+fi
+
+if sensor_answers; then
+    printf '%s\n' 'Presence sensor at bus 1 address 0x5A: answering.'
+else
+    printf '%s\n' 'WARNING: PRESENCE SENSOR NOT DETECTED at bus 1 address 0x5A.' >&2
+    printf '%s\n' 'WARNING: the frame can still upload photos; check I2C wiring and sensor power.' >&2
+fi
+
+# Stage 4: virtualenv
+# Keep PyQt5 visible from the OS packages and keep the repo-local environment owned by its service user.
+printf '\n%s\n' '== Stage 4/5: virtualenv =='
+if [ ! -d "$VENV_DIR" ]; then
+    /usr/bin/python3 -m venv --system-site-packages "$VENV_DIR" || fail "could not create virtualenv: $VENV_DIR"
+else
+    printf 'Virtualenv already exists: %s\n' "$VENV_DIR"
+fi
+[ -x "$VENV_DIR/bin/python" ] || fail "virtualenv Python is missing or not executable: $VENV_DIR/bin/python"
+chown -R "$APPLIANCE_USER:$APPLIANCE_USER" "$VENV_DIR" || fail "could not set virtualenv ownership to $APPLIANCE_USER"
+
+if ! "$VENV_DIR/bin/python" -m pip install --upgrade pip; then
+    fail 'could not upgrade pip in the repository virtualenv.'
+fi
+if ! "$VENV_DIR/bin/python" -m pip install -r "$REPO_DIR/photoapp/requirements.txt"; then
+    fail 'could not install photoapp/requirements.txt in the repository virtualenv.'
+fi
+if ! "$VENV_DIR/bin/python" -m pip install -r "$REPO_DIR/pir/requirements.txt"; then
+    fail 'could not install pir/requirements.txt in the repository virtualenv.'
+fi
+chown -R "$APPLIANCE_USER:$APPLIANCE_USER" "$VENV_DIR" || fail "could not restore virtualenv ownership to $APPLIANCE_USER"
+
+# Deliberate boundaries: this OS layer does not touch ~/Pictures, create users,
+# change the hostname, or install anything under /opt. deploy/install.sh owns the
+# systemd handover and its documented application-directory setup.
+# Stage 5: handover to the existing systemd installer
+printf '\n%s\n' '== Stage 5/5: systemd handover =='
+cd "$REPO_DIR" || fail "could not enter repository: $REPO_DIR"
+if sudo ./deploy/install.sh; then
+    installer_status=0
+else
+    installer_status=$?
+fi
+
+# The installer reports its own unit and socket status; repeat the checks here
+# with the sensor so this provisioning run ends with one complete verification.
+printf '\n%s\n' '== Verification =='
+units_failed=0
+for unit in photo-drop photo-mosaic photo-pir; do
+    if unit_status=$(systemctl is-active "$unit" 2>&1); then
+        :
+    else
+        units_failed=1
+    fi
+    printf '  %s: %s\n' "$unit" "$unit_status"
+done
+
+if command -v ss >/dev/null 2>&1; then
+    if ss -ltn 2>/dev/null | grep -Eq '[:.]8080[[:space:]]'; then
+        printf '%s\n' '  :8080 listening: yes'
+    else
+        printf '%s\n' '  :8080 listening: no'
+    fi
+else
+    printf '%s\n' '  :8080 listening: unavailable (ss is not installed)'
+fi
+
+if sensor_answers; then
+    printf '%s\n' '  presence sensor at bus 1 address 0x5A: answering'
+else
+    printf '%s\n' '  presence sensor at bus 1 address 0x5A: not answering (photo uploads remain available)'
+fi
+
+[ "$units_failed" -eq 0 ] || exit 1
+[ "$installer_status" -eq 0 ] || exit "$installer_status"
+exit 0

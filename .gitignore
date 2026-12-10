@@ -16,3 +16,9 @@ logs/
 
 # Never commit credentials
 box_login.txt
+
+# Deployment and backup artifacts
+*.bak
+*.log
+.env
+.env.*
