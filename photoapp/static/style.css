@@ -302,3 +302,177 @@ button:active:not(:disabled) { background: #248a3d; }
     border-color: #3a3a3c;
   }
 }
+
+/* Motion/display settings */
+.settings-group {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 12px;
+  margin-top: 16px;
+  padding: 14px;
+  background: white;
+  border: 1px solid #e5e5ea;
+  border-radius: 12px;
+}
+.settings-group h3,
+.settings-group .hint,
+.settings-group .status {
+  grid-column: 1 / -1;
+}
+.settings-group h3,
+.power-group h3 {
+  color: #666;
+  font-size: 0.9em;
+}
+.settings-group h3 { margin-bottom: 2px; }
+.settings-group label {
+  grid-column: span 1;
+  color: #666;
+  font-size: 0.8em;
+}
+.settings-group input,
+.settings-group select {
+  width: 100%;
+  height: 44px;
+  padding: 10px;
+  border: 1px solid #c7c7cc;
+  border-radius: 10px;
+  font-size: 1em;
+  background: white;
+  color: inherit;
+}
+.settings-group .hint { margin-top: 0; }
+
+/* Secondary power controls */
+.power-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 28px;
+  padding-top: 18px;
+  border-top: 1px solid #e5e5ea;
+}
+.power-group h3,
+.power-group #powerStatus,
+.power-group small {
+  flex: 0 0 100%;
+}
+.power-group h3 { margin-bottom: 2px; }
+.power-group small { color: #666; }
+.power-group .button-secondary {
+  flex: 1 1 140px;
+  width: auto;
+  min-width: 0;
+  min-height: 50px;
+}
+.button-secondary,
+.dialog #codeShow,
+.dialog #codeCancel {
+  background: white;
+  color: #111;
+  border: 1px solid #c7c7cc;
+}
+.button-secondary:active:not(:disabled),
+.dialog #codeShow:active:not(:disabled),
+.dialog #codeCancel:active:not(:disabled) {
+  background: #e5e5ea;
+}
+.button-secondary:disabled {
+  background: #e5e5ea;
+  color: #666;
+  border-color: #c7c7cc;
+  cursor: default;
+}
+
+/* Four-digit confirmation dialog */
+#codeDialog {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(17, 17, 17, 0.55);
+}
+#codeDialog.hidden { display: none; }
+.dialog {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  width: 100%;
+  max-width: 320px;
+  padding: 20px;
+  background: white;
+  color: #111;
+  border-radius: 12px;
+  box-shadow: 0 2px 12px rgba(17, 17, 17, 0.25);
+}
+.dialog h2,
+.dialog p,
+.dialog label,
+.dialog #codeInput,
+.dialog #codeShow {
+  grid-column: 1 / -1;
+}
+.dialog label {
+  color: #666;
+  font-size: 0.9em;
+  margin-bottom: -8px;
+}
+.dialog button { min-height: 50px; }
+.dialog #codeInput {
+  width: 100%;
+  height: 58px;
+  padding: 10px;
+  border: 1px solid #c7c7cc;
+  border-radius: 10px;
+  background: white;
+  color: #111;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 1.7em;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.35em;
+  text-align: center;
+}
+
+@media (max-width: 420px) {
+  .settings-group { grid-template-columns: 1fr; }
+}
+
+@media (prefers-color-scheme: dark) {
+  .settings-group,
+  .dialog {
+    background: #1c1c1e;
+    color: #f2f2f7;
+    border-color: #2c2c2e;
+  }
+  .settings-group h3,
+  .settings-group label,
+  .power-group h3,
+  .power-group small,
+  .dialog label { color: #a1a1a6; }
+  .settings-group input,
+  .settings-group select,
+  .dialog #codeInput {
+    background: #2c2c2e;
+    color: #f2f2f7;
+    border-color: #3a3a3c;
+  }
+  .power-group { border-top-color: #2c2c2e; }
+  .button-secondary,
+  .dialog #codeShow,
+  .dialog #codeCancel {
+    background: #1c1c1e;
+    color: #f2f2f7;
+    border-color: #3a3a3c;
+  }
+  .button-secondary:active:not(:disabled),
+  .dialog #codeShow:active:not(:disabled),
+  .dialog #codeCancel:active:not(:disabled) { background: #2c2c2e; }
+  .button-secondary:disabled {
+    background: #2c2c2e;
+    color: #a1a1a6;
+    border-color: #3a3a3c;
+  }
+}

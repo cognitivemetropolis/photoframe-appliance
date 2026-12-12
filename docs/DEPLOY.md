@@ -37,6 +37,58 @@ Sources live in `deploy/` and are installed by `deploy/install.sh`:
 | `deploy/photo-mosaic.service` | `/etc/systemd/system/photo-mosaic.service` |
 | `deploy/photo-pir.service` | `/etc/systemd/system/photo-pir.service` |
 
+## Behaviour settings (not in `/etc`)
+
+Layout and behaviour live in `~/Pictures/.frame-layout.json`, written only by the
+uploader (it owns the file, SPEC D9/D14). Every process reads it; nothing restarts.
+
+| Key | Range | Meaning |
+|---|---|---|
+| `grid` | `auto` or `ROWSxCOLS` | tile grid |
+| `gap` | 0–64 | pixels between tiles |
+| `background` | `black`/`white` | letterbox colour |
+| `sleep_delay_s` | 0–3600 | seconds without presence before the screen sleeps; 0 never sleeps |
+| `change_interval_s` | 5–600 | seconds between tile changes |
+| `change_count` | 1–64 | tiles changed at each interval (clamped to the live tile count) |
+| `sensitivity` | off / normal / wide / wide_high | presence sensor gain and compensation |
+
+Change them from the phone page, not by editing the file: the uploader validates
+ranges and writes atomically. `sensitivity` maps to the sensor registers as
+`normal` = default gain, offset 0; `wide` = wide gain, offset 0; `wide_high` = wide
+gain, offset 16 (a starting value to be measured on the hardware); `off` leaves the
+sensor alone and never touches the display.
+
+## Protected actions and the on-frame code
+
+Delete, shut down and restart require a four-digit code that only appears on the
+frame's screen.
+
+- The uploader generates it and writes `~/.cache/photo-frame/display-code.json`.
+  No HTTP route serves that directory, so the code never reaches the browser.
+- The mosaic polls it once a second and shows the digits full screen for 60 seconds.
+- Valid for 120 seconds, single use, voided by a newer request, dead after five
+  wrong attempts.
+- Delete validates the filename *before* consuming the code, so a typo or a second
+  delete on the same photo returns 400/404 and leaves the code usable.
+
+The trade is deliberate: **these actions cannot be performed remotely.** Anyone able
+to see the frame can perform them, which is the intended definition of trust here.
+
+## Power
+
+`Shut down` and `Restart` call `systemctl poweroff` / `reboot` as the unprivileged
+service user. The privilege is a polkit rule, not sudo:
+
+| File | Grants |
+|---|---|
+| `/etc/polkit-1/rules.d/50-photo-frame.rules` | `org.freedesktop.login1.power-off`, `power-off-multiple-sessions`, `reboot`, `reboot-multiple-sessions` to `timpatrick` only |
+
+Installed by `deploy/install.sh`, which also restarts polkit. A sudoers entry was
+rejected on purpose: it would let the web process manage any unit as root.
+
+There is **no automatic power-off**. A Pi cannot be woken remotely, so an idle
+auto-off would leave the frame dark until someone reached the switch.
+
 ## Logs
 
 Everything goes to journald, which persists on disk at `/var/log/journal`,

@@ -92,6 +92,20 @@ Open `http://<pi-address>:8080` on a phone on the same network. Three sections:
 size each would produce, a custom `ROWSxCOLS` field, gap and background). Saving a
 layout updates the frame within one five-second scan — no restart.
 
+Below the layout fields, **Motion and display** sets the sleep delay (0 = never
+sleep), how many tiles change at each interval, the interval between changes, and
+the presence sensor's **sensitivity** — `off`, `normal`, `wide` or `wide maximum`.
+All four are written to the same settings file and picked up live by the kiosk and
+the presence monitor; nothing needs a restart.
+
+At the bottom, **Power** offers *Shut down* and *Restart*. Both — and photo
+deletion — require a **four-digit code shown on the frame**: the page asks for it,
+a "Show code on the frame" button makes the kiosk display it for 60 seconds, and
+the code is valid for two minutes, once. The code proves someone is standing in
+front of the frame, which is the point: these actions cannot be done remotely, and
+a stray tap cannot wipe a photo.
+
+
 ## Operating it
 
 ```bash
@@ -118,10 +132,15 @@ mosaic's layout model directly; they do not need a display or the sensor.
 
 ## Known gaps
 
+- Delete, shutdown and restart need the on-frame code, so they cannot be done
+  remotely. That is deliberate: the code proves presence at the frame. Tidy-up from
+  a desk would need a separate trusted mode that does not exist yet.
 - No watchdog on the compositor itself: if labwc dies, the kiosk restarts but
   nothing restarts the session.
 - The labwc panel, cursor and screen blanking are still stock desktop defaults.
 - No retention policy — nothing trims `~/Pictures`.
+- No automatic power-off when the room is empty: a Pi cannot be woken remotely, so
+  the frame would stay off until someone reached the switch.
 - Single-frame, single-user design: no auth, no HTTPS, LAN only. That is the
   point, not an oversight.
 
