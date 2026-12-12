@@ -88,6 +88,23 @@ drop-ins with a number high enough to always win — `99-photo-frame.conf` — a
 verify with `systemd-analyze cat-config systemd/journald.conf`, which prints the
 merged result in application order.
 
+**A control on the settings page must take effect without a restart.** The
+sensitivity level was read once at startup: changing it on the page wrote the file,
+logged nothing, and left the sensor on the old registers until someone restarted the
+service — which nobody can do from a phone. Every setting the page exposes is read
+from the shared file by a poll, and the poll applies it. *Rule:* if it is editable
+from the page, it is live; a setting that needs a restart belongs in a unit file,
+not in the UI.
+
+**A destructive action needs proof of presence, not identity.** Deleting a photo,
+shutting down and restarting all ask for a four-digit code that only appears on the
+frame's screen. The code never travels over HTTP: the uploader writes it to a
+directory no route serves, and the kiosk paints it. *Rule:* for an appliance in a
+room, "can you see the screen" is a stronger and simpler gate than a password — and
+it makes the failure mode (no remote deletion) a stated decision rather than a
+surprise.
+
+
 ## Deployment
 
 **A deploy is a push, not a pull.** The frame's `~/PhotoFrame` is a copy, not a git
