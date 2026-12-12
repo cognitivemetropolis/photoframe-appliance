@@ -118,6 +118,17 @@ class DisplayPolicy:
             )
         return pending and self.sleep_delay > 0
 
+    def set_enabled(self, enabled: bool) -> None:
+        """Enable or pause display control without issuing a display command."""
+        if self.enabled == enabled:
+            return
+        self.enabled = enabled
+        self._deadline = None
+        if enabled:
+            # The display may have changed while control was paused. Treat its
+            # state as unknown so the next presence/activity can wake it.
+            self._awake = False
+
     def _get_awake(self) -> bool:
         return self._awake
 
@@ -210,6 +221,8 @@ class DisplayController:
         self.sleep_context: Optional[Event] = None
 
     def handle_motion(self, event: Event, jsonl_path: Optional[Path]) -> None:
+        if not self.policy.enabled:
+            return
         detected = event.state.endswith("_started")
         action = self.policy.on_presence(detected, time.monotonic())
         if action is not None:
@@ -231,6 +244,8 @@ class DisplayController:
     def handle_keyboard_activity(
         self, event: Event, jsonl_path: Optional[Path]
     ) -> None:
+        if not self.policy.enabled:
+            return
         action = self.policy.on_activity(time.monotonic())
         if action is not None:
             self._apply(action, event, jsonl_path)
@@ -637,12 +652,65 @@ def run_sths34pf80(args: argparse.Namespace) -> int:
 
     keyboard = TerminalKeyboard(args.keyboard_wake)
     next_settings_poll = time.monotonic() + 2.0
+    sensitivity_write_warning_logged = False
     try:
         while not stopped:
             now = time.monotonic()
             if now >= next_settings_poll:
                 next_settings_poll = now + 2.0
                 live_settings = read_behavior_settings()
+                configured_sensitivity = live_settings.get("sensitivity")
+                if (
+                    isinstance(configured_sensitivity, str)
+                    and configured_sensitivity in SENSITIVITY_LEVELS
+                    and configured_sensitivity != sensitivity
+                    and (
+                        configured_sensitivity != args.sensitivity
+                        or sensitivity == "off"
+                    )
+                ):
+                    old_sensitivity = sensitivity
+                    gain_mode, sensor_sensitivity = SENSITIVITY_LEVELS[
+                        configured_sensitivity
+                    ]
+                    previous_registers: Optional[tuple[object, object]] = None
+                    try:
+                        if configured_sensitivity != "off":
+                            previous_registers = (
+                                sensor.gain_mode,
+                                sensor.sensitivity,
+                            )
+                            sensor.gain_mode = gain_mode
+                            sensor.sensitivity = sensor_sensitivity
+                        register_gain_mode = sensor.gain_mode
+                        register_sensitivity = sensor.sensitivity
+                    except Exception as exc:
+                        if previous_registers is not None:
+                            try:
+                                sensor.gain_mode = previous_registers[0]
+                                sensor.sensitivity = previous_registers[1]
+                            except Exception:
+                                pass
+                        if not sensitivity_write_warning_logged:
+                            print(
+                                f"WARNING: Could not apply sensitivity level "
+                                f"{configured_sensitivity}; keeping "
+                                f"{old_sensitivity} in use: {exc}",
+                                file=sys.stderr,
+                                flush=True,
+                            )
+                            sensitivity_write_warning_logged = True
+                    else:
+                        sensitivity = configured_sensitivity
+                        display.policy.set_enabled(
+                            args.display_control != "none" and sensitivity != "off"
+                        )
+                        print(
+                            f"Sensitivity changed: old={old_sensitivity} "
+                            f"new={sensitivity} gain_mode={register_gain_mode} "
+                            f"sensitivity={register_sensitivity}",
+                            flush=True,
+                        )
                 updated_delay = valid_sleep_delay(
                     live_settings.get("sleep_delay_s")
                 )
@@ -657,13 +725,13 @@ def run_sths34pf80(args: argparse.Namespace) -> int:
                         flush=True,
                     )
 
-            if sensitivity != "off" and keyboard.poll():
+            if display.policy.enabled and keyboard.poll():
                 display.handle_keyboard_activity(
                     Event("keyboard_activity_started", "Keyboard", utc_now()),
                     args.log_jsonl,
                 )
 
-            if sensitivity != "off" and sensor.data_ready:
+            if sensor.data_ready:
                 if args.diagnostics:
                     ambient = sensor.ambient_temperature
                     object_value = sensor.object_temperature
