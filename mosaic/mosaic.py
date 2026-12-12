@@ -5,6 +5,7 @@ import os
 import random
 import sys
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -33,6 +34,7 @@ BACKGROUND_NAMES = set(BACKGROUND_COLORS)
 
 LAYOUT_FILENAME = ".frame-layout.json"
 DISPLAY_FILENAME = ".frame-display.json"
+DISPLAY_CODE_FILENAME = "display-code.json"
 
 
 def parse_grid_string(value):
@@ -83,6 +85,20 @@ def read_layout(image_dir):
     background = data.get("background")
     if isinstance(background, str) and background in BACKGROUND_NAMES:
         layout["background"] = background
+    change_interval_s = data.get("change_interval_s")
+    if (
+        isinstance(change_interval_s, int)
+        and not isinstance(change_interval_s, bool)
+        and 5 <= change_interval_s <= 600
+    ):
+        layout["change_interval_s"] = change_interval_s
+    change_count = data.get("change_count")
+    if (
+        isinstance(change_count, int)
+        and not isinstance(change_count, bool)
+        and 1 <= change_count <= 64
+    ):
+        layout["change_count"] = change_count
     return layout
 
 
@@ -265,16 +281,23 @@ class MosaicApp(QWidget):
         self.image_dir = image_dir
         self.num_images = max(1, num_images)
         self.display_size = display_size
-        self.refresh_interval = max(1, int(interval * 1000))
+        self.default_refresh_interval = max(1, int(interval * 1000))
+        self.default_changes_per_tick = max(1, changes_per_tick)
+        self.refresh_interval = self.default_refresh_interval
         self.scan_interval = max(1, int(scan_interval * 1000))
-        self.changes_per_tick = max(1, changes_per_tick)
+        self.changes_per_tick = self.default_changes_per_tick
         self.background = BACKGROUND_COLORS[background]
         self.gap = max(0, gap)
         self.min_tile_size = max(1, min_tile_size)
         self.kiosk = kiosk
         self.forced_grid = forced_grid
+        self.display_code_path = (
+            Path.home() / ".cache" / "photo-frame" / DISPLAY_CODE_FILENAME
+        )
+        self.display_code_warning_printed = False
         self.layout_state = read_layout(self.image_dir)
         self.apply_layout(self.layout_state)
+        self.apply_behavior_settings(self.layout_state)
 
         self.all_image_files = []
         self.slots = []
@@ -302,6 +325,12 @@ class MosaicApp(QWidget):
         self.scan_timer = QTimer(self)
         self.scan_timer.timeout.connect(self.rescan_images)
         self.scan_timer.start(self.scan_interval)
+
+        self.display_code_timer = QTimer(self)
+        self.display_code_timer.timeout.connect(self.update_display_code)
+        self.update_display_code()
+        self.display_code_timer.start(1000)
+
         write_display_info(
             self.image_dir,
             self.display_size.width(),
@@ -321,6 +350,14 @@ class MosaicApp(QWidget):
         layout.setSpacing(0)
         layout.addWidget(self.label)
         self.setLayout(layout)
+
+        self.display_code_overlay = QLabel(self)
+        self.display_code_overlay.setAlignment(Qt.AlignCenter)
+        self.display_code_overlay.setTextFormat(Qt.RichText)
+        self.display_code_overlay.setGeometry(
+            0, 0, self.display_size.width(), self.display_size.height()
+        )
+        self.display_code_overlay.hide()
 
         if self.kiosk:
             self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
@@ -373,7 +410,10 @@ class MosaicApp(QWidget):
                 if plan:
                     self.draw_mosaic()
 
-        if self.apply_layout(read_layout(self.image_dir)):
+        layout = read_layout(self.image_dir)
+        layout_changed = self.apply_layout(layout)
+        self.apply_behavior_settings(layout)
+        if layout_changed:
             self.configure_grid()
             self.fill_initial_slots()
             if self.all_image_files:
@@ -385,6 +425,99 @@ class MosaicApp(QWidget):
             )
         elif not files_changed:
             return
+
+    def apply_behavior_settings(self, settings):
+        """Apply live refresh settings, falling back to the CLI defaults."""
+        interval_s = settings.get("change_interval_s")
+        if interval_s is None:
+            refresh_interval = self.default_refresh_interval
+        else:
+            refresh_interval = max(1, int(interval_s * 1000))
+
+        changes_per_tick = max(
+            1, settings.get("change_count", self.default_changes_per_tick)
+        )
+        changed = []
+
+        if self.refresh_interval != refresh_interval:
+            self.refresh_interval = refresh_interval
+            if hasattr(self, "timer"):
+                self.timer.stop()
+                self.timer.start(self.refresh_interval)
+            changed.append(f"change_interval_s={self.refresh_interval / 1000:g}")
+
+        if self.changes_per_tick != changes_per_tick:
+            self.changes_per_tick = changes_per_tick
+            changed.append(f"change_count={self.changes_per_tick}")
+
+        if changed:
+            print(f"Behaviour changed: {', '.join(changed)}.")
+
+    def update_display_code(self):
+        """Show a valid, unexpired uploader code over the mosaic."""
+        try:
+            with self.display_code_path.open(encoding="utf-8") as code_file:
+                data = json.load(code_file)
+        except FileNotFoundError:
+            self.display_code_overlay.hide()
+            self.display_code_warning_printed = False
+            return
+        except Exception as error:
+            self.hide_invalid_display_code(error)
+            return
+
+        code = data.get("code") if isinstance(data, dict) else None
+        display_until = data.get("display_until") if isinstance(data, dict) else None
+        try:
+            valid_display_until = (
+                not isinstance(display_until, bool)
+                and isinstance(display_until, (int, float))
+                and math.isfinite(float(display_until))
+            )
+        except (OverflowError, ValueError):
+            valid_display_until = False
+        if (
+            not isinstance(code, str)
+            or len(code) != 4
+            or not code.isascii()
+            or not code.isdigit()
+            or not valid_display_until
+        ):
+            self.hide_invalid_display_code("invalid or incomplete display-code data")
+            return
+
+        self.display_code_warning_printed = False
+        if time.time() >= display_until:
+            self.display_code_overlay.hide()
+            return
+
+        paper = "white" if self.background == BACKGROUND_COLORS["white"] else "black"
+        ink = "black" if paper == "white" else "white"
+        code_size = max(72, self.display_size.height() // 5)
+        caption_size = max(14, self.display_size.height() // 36)
+        self.display_code_overlay.setStyleSheet(
+            f"background-color: {paper}; color: {ink};"
+        )
+        self.display_code_overlay.setText(
+            "<div style='text-align:center'>"
+            f"<div style='font-size:{code_size}px; font-weight:bold'>{code}</div>"
+            f"<div style='font-size:{caption_size}px'>"
+            "Enter this code on your phone</div></div>"
+        )
+        self.display_code_overlay.setGeometry(self.rect())
+        self.display_code_overlay.show()
+        self.display_code_overlay.raise_()
+
+    def hide_invalid_display_code(self, error):
+        self.display_code_overlay.hide()
+        if not self.display_code_warning_printed:
+            print(f"WARNING: Could not read display code: {error}")
+            self.display_code_warning_printed = True
+
+    def resizeEvent(self, event):
+        if hasattr(self, "display_code_overlay"):
+            self.display_code_overlay.setGeometry(self.rect())
+        super().resizeEvent(event)
 
     def apply_layout(self, layout):
         changed = False

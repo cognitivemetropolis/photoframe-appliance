@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#007aff">
 <meta name="color-scheme" content="light dark">
 <title>Photo Drop</title>
-<link rel="stylesheet" href="/static/style.css?v=3">
+<link rel="stylesheet" href="/static/style.css?v=4">
 </head>
 <body>
 <header>
@@ -60,11 +60,51 @@
       </select>
       <button type="button" id="saveLayout">Save layout</button>
     </div>
+    <div class="settings-group">
+      <h3>Motion and display</h3>
+      <label for="sleepDelay">Sleep delay (seconds)</label>
+      <input type="number" id="sleepDelay" min="0" max="3600" step="1">
+      <p class="hint">seconds without presence before the screen sleeps; 0 never sleeps</p>
+      <label for="changeCount">Tiles per interval</label>
+      <input type="number" id="changeCount" min="1" max="64" step="1">
+      <p class="hint">tiles that change at each interval</p>
+      <label for="changeInterval">Change interval (seconds)</label>
+      <input type="number" id="changeInterval" min="5" max="600" step="1">
+      <p class="hint">seconds between tile changes</p>
+      <label for="sensitivity">Presence sensitivity</label>
+      <select id="sensitivity">
+        <option value="off">Off</option>
+        <option value="normal">Normal</option>
+        <option value="wide">Wide</option>
+        <option value="wide_high">Wide maximum</option>
+      </select>
+      <p class="hint">presence sensor sensitivity; higher wakes from further away</p>
+      <p id="settingsStatus" class="status"></p>
+    </div>
     <p id="layoutStatus" class="status"></p>
     <p class="hint">The frame applies a saved layout within about five seconds; no restart.</p>
+    <div class="power-group">
+      <h3>Power</h3>
+      <button id="powerShutdown" type="button" class="button-secondary">Shut down</button>
+      <button id="powerRestart" type="button" class="button-secondary">Restart</button>
+      <p id="powerStatus" class="status"></p>
+      <small>Both need the four-digit code shown on the frame.</small>
+    </div>
   </section>
 </main>
 
-<script src="/static/app.js?v=3"></script>
+<div id="codeDialog" class="hidden" role="dialog" aria-modal="true">
+  <div class="dialog">
+    <h2 id="codeTitle"></h2>
+    <p>The four-digit code is shown on the frame.</p>
+    <p id="codeMessage" class="status"></p>
+    <label for="codeInput">Code</label>
+    <input id="codeInput" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" placeholder="0000" aria-label="four digit code">
+    <button id="codeShow" type="button">Show code on the frame</button>
+    <button id="codeCancel" type="button">Cancel</button>
+    <button id="codeConfirm" type="button" disabled>Confirm</button>
+  </div>
+</div>
+<script src="/static/app.js?v=4"></script>
 </body>
 </html>

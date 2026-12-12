@@ -1,0 +1,16 @@
+// Installed as /etc/polkit-1/rules.d/50-photo-frame.rules by deploy/install.sh.
+// This lets the unprivileged uploader service ask logind to shut the appliance
+// down, instead of using a sudoers entry that would let the web process manage
+// any unit as root (SPEC D16).
+polkit.addRule(function(action, subject) {
+    var allowedActions = [
+        "org.freedesktop.login1.power-off",
+        "org.freedesktop.login1.power-off-multiple-sessions",
+        "org.freedesktop.login1.reboot",
+        "org.freedesktop.login1.reboot-multiple-sessions"
+    ];
+
+    if (subject.user === "timpatrick" && allowedActions.indexOf(action.id) !== -1) {
+        return polkit.Result.YES;
+    }
+});

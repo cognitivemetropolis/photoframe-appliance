@@ -201,35 +201,25 @@ async function refreshGallery() {
       deleteButton.type = 'button';
       deleteButton.className = 'photo-delete';
       deleteButton.textContent = 'Delete';
-      deleteButton.addEventListener('click', async () => {
-        if (!window.confirm(`Delete ${u.filename}? This cannot be undone.`)) return;
-
-        deleteButton.disabled = true;
-        try {
+      deleteButton.addEventListener('click', () => {
+        openCodeDialog('delete', `Delete ${u.filename}? This cannot be undone.`, async (code) => {
           const response = await fetch('/api/photos/' + encodeURIComponent(u.filename), {
-            method: 'DELETE'
+            method: 'DELETE',
+            headers: { 'X-Frame-Code': code }
           });
-          let body = null;
-          try { body = await response.json(); } catch {}
-
-          if (response.status >= 200 && response.status < 300) {
-            if (card.parentNode) card.parentNode.removeChild(card);
-            if (!gallery.children.length) {
-              const empty = document.createElement('p');
-              empty.className = 'empty';
-              empty.textContent = 'No uploads yet.';
-              gallery.appendChild(empty);
-            }
-            setElementStatus('photoStatus', `${u.filename} deleted`, 'ok');
-          } else {
-            deleteButton.disabled = false;
-            const detail = body && body.detail ? body.detail : `Delete failed (${response.status})`;
-            setElementStatus('photoStatus', detail, 'err');
+          if (!response.ok) {
+            throw new Error(await responseDetail(response, `Delete failed (${response.status})`));
           }
-        } catch (e) {
-          deleteButton.disabled = false;
-          setElementStatus('photoStatus', 'Delete failed (network error)', 'err');
-        }
+
+          if (card.parentNode) card.parentNode.removeChild(card);
+          if (!gallery.children.length) {
+            const empty = document.createElement('p');
+            empty.className = 'empty';
+            empty.textContent = 'No uploads yet.';
+            gallery.appendChild(empty);
+          }
+          setElementStatus('photoStatus', `${u.filename} deleted`, 'ok');
+        });
       });
       card.appendChild(deleteButton);
       gallery.appendChild(card);
@@ -315,6 +305,16 @@ function renderSettings(data) {
   if (gapInput) gapInput.value = data.layout.gap;
   const backgroundInput = document.getElementById('backgroundInput');
   if (backgroundInput) backgroundInput.value = data.layout.background;
+
+  const behaviour = data.behaviour || {};
+  const sleepDelay = document.getElementById('sleepDelay');
+  if (sleepDelay) sleepDelay.value = behaviour.sleep_delay_s ?? 30;
+  const changeCount = document.getElementById('changeCount');
+  if (changeCount) changeCount.value = behaviour.change_count ?? 3;
+  const changeInterval = document.getElementById('changeInterval');
+  if (changeInterval) changeInterval.value = behaviour.change_interval_s ?? 20;
+  const sensitivity = document.getElementById('sensitivity');
+  if (sensitivity) sensitivity.value = behaviour.sensitivity ?? 'normal';
 }
 
 async function responseDetail(response, fallback) {
@@ -339,21 +339,24 @@ async function loadSettings() {
   }
 }
 
-async function saveGrid(grid) {
+async function saveSettings(grid) {
   const customGrid = document.getElementById('customGrid');
   const gapInput = document.getElementById('gapInput');
   const backgroundInput = document.getElementById('backgroundInput');
-  if (!customGrid || !gapInput || !backgroundInput) return;
-
-  if (grid !== '' && grid !== 'auto' && !/^[0-9]+x[0-9]+$/.test(grid)) {
-    setElementStatus('layoutStatus', 'Layout must look like 3x4 or be left empty for auto.', 'err');
-    return;
-  }
+  const sleepDelay = document.getElementById('sleepDelay');
+  const changeCount = document.getElementById('changeCount');
+  const changeInterval = document.getElementById('changeInterval');
+  const sensitivity = document.getElementById('sensitivity');
+  if (!customGrid || !gapInput || !backgroundInput || !sleepDelay || !changeCount || !changeInterval || !sensitivity) return;
 
   const payload = {
     grid: grid || 'auto',
     gap: parseInt(gapInput.value, 10),
-    background: backgroundInput.value
+    background: backgroundInput.value,
+    sleep_delay_s: parseInt(sleepDelay.value, 10),
+    change_interval_s: parseInt(changeInterval.value, 10),
+    change_count: parseInt(changeCount.value, 10),
+    sensitivity: sensitivity.value
   };
   try {
     const response = await fetch('/api/settings', {
@@ -362,15 +365,27 @@ async function saveGrid(grid) {
       body: JSON.stringify(payload)
     });
     if (!response.ok) {
-      setElementStatus('layoutStatus', await responseDetail(response, `Save failed (${response.status})`), 'err');
+      const detail = await responseDetail(response, `Save failed (${response.status})`);
+      setElementStatus('settingsStatus', detail, 'err');
+      setElementStatus('layoutStatus', detail, 'err');
       return;
     }
     const data = await response.json();
     renderSettings(data);
+    setElementStatus('settingsStatus', 'Saved. The frame updates within about five seconds.', 'ok');
     setElementStatus('layoutStatus', 'Saved. The frame updates within about five seconds.', 'ok');
   } catch (e) {
+    setElementStatus('settingsStatus', 'Save failed', 'err');
     setElementStatus('layoutStatus', 'Save failed', 'err');
   }
+}
+
+function saveGrid(grid) {
+  if (grid !== '' && grid !== 'auto' && !/^[0-9]+x[0-9]+$/.test(grid)) {
+    setElementStatus('layoutStatus', 'Layout must look like 3x4 or be left empty for auto.', 'err');
+    return;
+  }
+  saveSettings(grid);
 }
 
 const saveLayoutButton = document.getElementById('saveLayout');
@@ -386,6 +401,133 @@ if (saveLayoutButton) {
     saveGrid(grid);
   });
 }
+
+const codeDialog = document.getElementById('codeDialog');
+const codeTitle = document.getElementById('codeTitle');
+const codeMessage = document.getElementById('codeMessage');
+const codeInput = document.getElementById('codeInput');
+const codeShow = document.getElementById('codeShow');
+const codeCancel = document.getElementById('codeCancel');
+const codeConfirm = document.getElementById('codeConfirm');
+let codeCountdown = null;
+let activeCodeAction = null;
+let activeCodeConfirm = null;
+let codeDialogVersion = 0;
+
+function clearCodeCountdown() {
+  if (codeCountdown !== null) {
+    clearInterval(codeCountdown);
+    codeCountdown = null;
+  }
+}
+
+function closeCodeDialog() {
+  clearCodeCountdown();
+  codeDialogVersion += 1;
+  if (codeDialog) codeDialog.classList.add('hidden');
+  activeCodeAction = null;
+  activeCodeConfirm = null;
+}
+
+function openCodeDialog(action, title, confirmCallback) {
+  if (!codeDialog || !codeTitle || !codeMessage || !codeInput || !codeConfirm) return;
+  clearCodeCountdown();
+  codeDialogVersion += 1;
+  activeCodeAction = action;
+  activeCodeConfirm = confirmCallback;
+  codeTitle.textContent = title;
+  codeMessage.textContent = '';
+  codeMessage.className = 'status';
+  codeInput.value = '';
+  codeConfirm.disabled = true;
+  codeDialog.classList.remove('hidden');
+  codeInput.focus();
+}
+
+if (codeInput && codeConfirm) {
+  codeInput.addEventListener('input', () => {
+    codeConfirm.disabled = !/^\d{4}$/.test(codeInput.value);
+  });
+}
+
+if (codeShow) {
+  codeShow.addEventListener('click', async () => {
+    if (!activeCodeAction) return;
+    const requestVersion = codeDialogVersion;
+    clearCodeCountdown();
+    try {
+      const response = await fetch('/api/code/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: activeCodeAction })
+      });
+      if (requestVersion !== codeDialogVersion) return;
+      if (!response.ok) {
+        setElementStatus('codeMessage', await responseDetail(response, `Code request failed (${response.status})`), 'err');
+        return;
+      }
+
+      const message = 'Look at the frame - the code is displayed for 60 seconds.';
+      let remaining = 60;
+      setElementStatus('codeMessage', `${message} (${remaining}s remaining)`);
+      codeCountdown = setInterval(() => {
+        remaining -= 1;
+        if (remaining <= 0) {
+          clearCodeCountdown();
+          setElementStatus('codeMessage', `${message} (display ended)`);
+        } else {
+          setElementStatus('codeMessage', `${message} (${remaining}s remaining)`);
+        }
+      }, 1000);
+    } catch (e) {
+      if (requestVersion !== codeDialogVersion) return;
+      setElementStatus('codeMessage', 'Code request failed (network error)', 'err');
+    }
+  });
+}
+
+if (codeCancel) codeCancel.addEventListener('click', closeCodeDialog);
+
+if (codeConfirm && codeInput) {
+  codeConfirm.addEventListener('click', async () => {
+    if (!activeCodeConfirm || !/^\d{4}$/.test(codeInput.value)) return;
+    const code = codeInput.value;
+    codeConfirm.disabled = true;
+    try {
+      await activeCodeConfirm(code);
+      closeCodeDialog();
+    } catch (e) {
+      setElementStatus('codeMessage', e.message || 'Request failed', 'err');
+      codeInput.value = '';
+      codeConfirm.disabled = true;
+      codeInput.focus();
+    }
+  });
+}
+
+const powerShutdown = document.getElementById('powerShutdown');
+const powerRestart = document.getElementById('powerRestart');
+
+function requestPower(action) {
+  const title = action === 'shutdown' ? 'Shut down the frame' : 'Restart the frame';
+  openCodeDialog(action, title, async (code) => {
+    const response = await fetch('/api/power', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, code })
+    });
+    if (!response.ok) {
+      throw new Error(await responseDetail(response, `Power request failed (${response.status})`));
+    }
+
+    setElementStatus('powerStatus', action === 'shutdown' ? 'Shutting down...' : 'Restarting...', 'ok');
+    if (powerShutdown) powerShutdown.disabled = true;
+    if (powerRestart) powerRestart.disabled = true;
+  });
+}
+
+if (powerShutdown) powerShutdown.addEventListener('click', () => requestPower('shutdown'));
+if (powerRestart) powerRestart.addEventListener('click', () => requestPower('restart'));
 
 function showSection(name) {
   const section = document.getElementById('section-' + name);

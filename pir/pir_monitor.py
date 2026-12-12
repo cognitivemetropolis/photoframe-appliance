@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import enum
 import json
+import math
 import os
 import queue
 import select
@@ -18,6 +19,35 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
+
+
+SETTINGS_PATH = Path.home() / "Pictures" / ".frame-layout.json"
+SENSITIVITY_LEVELS = {
+    "off": (None, None),
+    "normal": (False, 0),
+    "wide": (True, 0),
+    # 16 is a starting value to measure on the hardware, not a documented optimum.
+    "wide_high": (True, 16),
+}
+
+
+def read_behavior_settings() -> dict[str, object]:
+    """Read optional live behavior settings; missing or invalid files are ignored."""
+    try:
+        with SETTINGS_PATH.open(encoding="utf-8") as handle:
+            settings = json.load(handle)
+    except (OSError, UnicodeError, ValueError):
+        return {}
+    return settings if isinstance(settings, dict) else {}
+
+
+def valid_sleep_delay(value: object) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    delay = float(value)
+    if not math.isfinite(delay) or not 0 <= delay <= 3600:
+        return None
+    return delay
 
 
 @dataclass(frozen=True)
@@ -75,6 +105,18 @@ class DisplayPolicy:
         self.enabled = enabled
         self._awake = False
         self._deadline: Optional[float] = None
+        self._zero_means_never = False
+
+    def update_sleep_delay(self, sleep_delay: float, now: float) -> bool:
+        """Apply a live setting, rebasing any pending deadline from ``now``."""
+        self.sleep_delay = max(0.0, float(sleep_delay))
+        self._zero_means_never = self.sleep_delay == 0
+        pending = self._deadline is not None
+        if pending:
+            self._deadline = (
+                now + self.sleep_delay if self.sleep_delay > 0 else None
+            )
+        return pending and self.sleep_delay > 0
 
     def _get_awake(self) -> bool:
         return self._awake
@@ -93,6 +135,9 @@ class DisplayPolicy:
             self._awake = True
             return DisplayAction.WAKE
         if self.sleep_delay <= 0:
+            if self._zero_means_never:
+                self._deadline = None
+                return None
             if not self._awake:
                 return None
             self._awake = False
@@ -156,11 +201,11 @@ def parse_wlr_output(text: str, output_name: str) -> tuple[bool, Optional[str]]:
 
 
 class DisplayController:
-    def __init__(self, args: argparse.Namespace):
+    def __init__(self, args: argparse.Namespace, enabled: bool = True):
         self.args = args
         self.policy = DisplayPolicy(
             sleep_delay=args.sleep_delay,
-            enabled=args.display_control != "none",
+            enabled=args.display_control != "none" and enabled,
         )
         self.sleep_context: Optional[Event] = None
 
@@ -522,6 +567,18 @@ def run_sths34pf80(args: argparse.Namespace) -> int:
         )
         return 2
 
+    settings = read_behavior_settings()
+    configured_sensitivity = settings.get("sensitivity")
+    sensitivity = (
+        configured_sensitivity
+        if isinstance(configured_sensitivity, str)
+        and configured_sensitivity in SENSITIVITY_LEVELS
+        else args.sensitivity
+    )
+    initial_delay = valid_sleep_delay(settings.get("sleep_delay_s"))
+    if initial_delay is not None:
+        args.sleep_delay = initial_delay
+
     try:
         sensor = adafruit_sths34pf80.STHS34PF80(
             board.I2C(), address=args.i2c_address
@@ -534,12 +591,25 @@ def run_sths34pf80(args: argparse.Namespace) -> int:
         )
         return 2
 
+    gain_mode, sensor_sensitivity = SENSITIVITY_LEVELS[sensitivity]
+    if sensitivity != "off":
+        sensor.gain_mode = gain_mode
+        sensor.sensitivity = sensor_sensitivity
+    print(
+        f"Sensitivity applied: level={sensitivity} "
+        f"gain_mode={sensor.gain_mode} sensitivity={sensor.sensitivity}",
+        flush=True,
+    )
+
     stopped = False
     last_state: Optional[bool] = None
     last_emit = 0.0
     source = "STHS34PF80"
     event_kind = "activity" if args.detection == "either" else args.detection
-    display = DisplayController(args)
+    display = DisplayController(args, enabled=sensitivity != "off")
+    # In the live settings contract, zero disables sleep. Preserve the policy's
+    # existing CLI behavior for other sensor paths.
+    display.policy.update_sleep_delay(args.sleep_delay, time.monotonic())
     if args.diagnostics:
         print(
             "Sensor configuration readback: "
@@ -566,15 +636,34 @@ def run_sths34pf80(args: argparse.Namespace) -> int:
     time.sleep(warmup)
 
     keyboard = TerminalKeyboard(args.keyboard_wake)
+    next_settings_poll = time.monotonic() + 2.0
     try:
         while not stopped:
-            if keyboard.poll():
+            now = time.monotonic()
+            if now >= next_settings_poll:
+                next_settings_poll = now + 2.0
+                live_settings = read_behavior_settings()
+                updated_delay = valid_sleep_delay(
+                    live_settings.get("sleep_delay_s")
+                )
+                if updated_delay is not None and updated_delay != args.sleep_delay:
+                    old_delay = args.sleep_delay
+                    moved = display.policy.update_sleep_delay(updated_delay, now)
+                    args.sleep_delay = updated_delay
+                    print(
+                        f"Sleep delay updated: old={old_delay:g}s "
+                        f"new={updated_delay:g}s "
+                        f"pending_sleep_moved={'yes' if moved else 'no'}",
+                        flush=True,
+                    )
+
+            if sensitivity != "off" and keyboard.poll():
                 display.handle_keyboard_activity(
                     Event("keyboard_activity_started", "Keyboard", utc_now()),
                     args.log_jsonl,
                 )
 
-            if sensor.data_ready:
+            if sensitivity != "off" and sensor.data_ready:
                 if args.diagnostics:
                     ambient = sensor.ambient_temperature
                     object_value = sensor.object_temperature
@@ -626,7 +715,12 @@ def run_sths34pf80(args: argparse.Namespace) -> int:
                     display.handle_motion(event, args.log_jsonl)
 
             display.tick(args.log_jsonl)
-            time.sleep(args.poll_interval)
+            time.sleep(
+                min(
+                    args.poll_interval,
+                    max(0.0, next_settings_poll - time.monotonic()),
+                )
+            )
     except OSError as exc:
         print(f"I2C read failed: {exc}", file=sys.stderr)
         return 2
@@ -732,6 +826,12 @@ def parse_args() -> argparse.Namespace:
         choices=("presence", "motion", "either"),
         default="presence",
         help="STHS34PF80 flag to monitor. Default: presence.",
+    )
+    parser.add_argument(
+        "--sensitivity",
+        choices=tuple(SENSITIVITY_LEVELS),
+        default="normal",
+        help="STHS34PF80 sensitivity level. Default: normal.",
     )
     parser.add_argument(
         "--warmup",

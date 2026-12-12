@@ -44,7 +44,8 @@ for source_file in \
     "$SCRIPT_DIR/99-photo-frame.conf" \
     "$SCRIPT_DIR/photo-drop.service" \
     "$SCRIPT_DIR/photo-mosaic.service" \
-    "$SCRIPT_DIR/photo-pir.service"
+    "$SCRIPT_DIR/photo-pir.service" \
+    "$SCRIPT_DIR/50-photo-frame.rules"
 do
     [ -f "$source_file" ] || fail "required source file is missing: $source_file"
 done
@@ -56,6 +57,12 @@ install_file "$SCRIPT_DIR/99-photo-frame.conf" /etc/systemd/journald.conf.d/99-p
 install_file "$SCRIPT_DIR/photo-drop.service" /etc/systemd/system/photo-drop.service
 install_file "$SCRIPT_DIR/photo-mosaic.service" /etc/systemd/system/photo-mosaic.service
 install_file "$SCRIPT_DIR/photo-pir.service" /etc/systemd/system/photo-pir.service
+install_file "$SCRIPT_DIR/50-photo-frame.rules" /etc/polkit-1/rules.d/50-photo-frame.rules
+if systemctl restart polkit; then
+    printf '%s\n' 'Restarted polkit.'
+else
+    printf '%s\n' 'Could not restart polkit (not present or not running); continuing.'
+fi
 
 systemctl restart systemd-journald || fail 'could not restart systemd-journald'
 
