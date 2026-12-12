@@ -5,14 +5,17 @@ import logging
 import math
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -58,6 +61,17 @@ COPY_CHUNK_BYTES = 1024 * 1024
 HEIF_CONVERT_TIMEOUT_SECONDS = 180
 MAX_CONVERTED_BYTES = 500 * 1024
 MAX_MOSAIC_DIMENSION = 1920
+CODE_DIR = Path.home() / ".cache" / "photo-frame"
+CODE_FILENAME = "display-code.json"
+CODE_TTL_SECONDS = 120
+CODE_DISPLAY_SECONDS = 60
+CODE_MAX_ATTEMPTS = 5
+_active_code: dict = {}
+_code_lock = threading.Lock()
+POWER_COMMANDS = {
+    "shutdown": ["systemctl", "poweroff"],
+    "restart": ["systemctl", "reboot"],
+}
 LAYOUT_FILENAME = ".frame-layout.json"
 DISPLAY_FILENAME = ".frame-display.json"
 ASSUMED_DISPLAY = (1920, 1080)
@@ -180,6 +194,59 @@ def write_layout_settings(settings: dict) -> None:
         os.replace(temporary, FINAL_DIR / LAYOUT_FILENAME)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _write_display_code(data: dict) -> None:
+    CODE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, temporary_name = tempfile.mkstemp(prefix=".display-code-", dir=CODE_DIR)
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, CODE_DIR / CODE_FILENAME)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _consume_code(action: str, code: object) -> None:
+    with _code_lock:
+        if (
+            not _active_code
+            or time.time() >= _active_code["expires_at"]
+            or _active_code["action"] != action
+        ):
+            if _active_code and time.time() >= _active_code["expires_at"]:
+                _active_code.clear()
+            raise HTTPException(403, "code: not requested or expired")
+
+        matches = (
+            isinstance(code, str)
+            and code.isascii()
+            and secrets.compare_digest(_active_code["code"], code)
+        )
+        if not matches:
+            _active_code["attempts"] += 1
+            if _active_code["attempts"] >= CODE_MAX_ATTEMPTS:
+                _active_code.clear()
+                raise HTTPException(403, "code: too many attempts, request a new one")
+            raise HTTPException(403, "code: incorrect")
+
+        _active_code.clear()
+
+
+def _run_power_command(action: str) -> None:
+    command = POWER_COMMANDS[action]
+    try:
+        result = subprocess.run(command, check=False, timeout=30)
+    except Exception as exc:
+        logger.warning("Power command %s failed: %s", action, exc)
+        return
+    if result.returncode != 0:
+        logger.warning(
+            "Power command %s exited with status %s", action, result.returncode
+        )
 
 
 def read_display_info() -> dict:
@@ -489,6 +556,14 @@ def _startup() -> None:
     if not _cli_final_dir_set:
         FINAL_DIR = _resolve_final_dir(None)
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    # Uploads are synchronous, so leftovers are fragments from a power cut or a
+    # shutdown mid-upload; without this sweep they would sit on the card forever.
+    removed = 0
+    for staged_file in UPLOAD_DIR.iterdir():
+        if staged_file.is_file() and not staged_file.is_symlink():
+            staged_file.unlink()
+            removed += 1
+    logger.info("Removed %d stale upload staging files", removed)
     FINAL_DIR.mkdir(parents=True, exist_ok=True)
     logger.warning(
         "Photo Drop paths: staging=%s completed=%s", UPLOAD_DIR, FINAL_DIR
@@ -578,8 +653,59 @@ def put_settings(payload: dict) -> dict:
     return _settings_response()
 
 
+@app.post("/api/code/request")
+def request_code(payload: dict) -> dict:
+    action = payload.get("action")
+    if not isinstance(action, str) or action not in ("delete", "shutdown", "restart"):
+        raise HTTPException(400, "Invalid action")
+
+    issued_at = time.time()
+    code = f"{secrets.randbelow(10000):04d}"
+    display_data = {
+        "code": code,
+        "action": action,
+        "issued_at": issued_at,
+        "display_until": issued_at + CODE_DISPLAY_SECONDS,
+        "expires_at": issued_at + CODE_TTL_SECONDS,
+    }
+    with _code_lock:
+        _write_display_code(display_data)
+        _active_code.clear()
+        _active_code.update(
+            {
+                "code": code,
+                "action": action,
+                "expires_at": display_data["expires_at"],
+                "attempts": 0,
+            }
+        )
+    # The code proves presence at the frame, so it may only travel to the display.
+    return {
+        "requested": True,
+        "display_seconds": CODE_DISPLAY_SECONDS,
+        "ttl_seconds": CODE_TTL_SECONDS,
+    }
+
+
+@app.post("/api/power")
+def power(payload: dict) -> dict:
+    action = payload.get("action")
+    if not isinstance(action, str) or action not in ("shutdown", "restart"):
+        raise HTTPException(400, "Invalid action")
+    _consume_code(action, payload.get("code"))
+
+    # Privilege comes from the polkit rule installed by deploy/install.sh (SPEC D16),
+    # not from sudo.
+    timer = threading.Timer(1.5, _run_power_command, args=(action,))
+    timer.start()
+    return {"action": action, "scheduled": True}
+
+
 @app.delete("/api/photos/{name}")
-def delete_photo(name: str) -> dict:
+def delete_photo(
+    name: str, x_frame_code: Optional[str] = Header(None, alias="X-Frame-Code")
+) -> dict:
+    # Validate first so a mistyped name never costs the user a trip to the frame.
     if name.startswith(".") or not FILENAME_RE.match(name):
         raise HTTPException(400, "Invalid path")
     candidate = FINAL_DIR / name
@@ -589,6 +715,9 @@ def delete_photo(name: str) -> dict:
         raise HTTPException(400, "Invalid path")
     if not path.is_file():
         raise HTTPException(404, "Not found")
+    if x_frame_code is None:
+        raise HTTPException(403, "code: required")
+    _consume_code("delete", x_frame_code)
     candidate.unlink()
     return {"ok": True, "deleted": name}
 

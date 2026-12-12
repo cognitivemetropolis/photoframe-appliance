@@ -49,6 +49,7 @@ def app_module(tmp_path):
     spec.loader.exec_module(module)
     module.UPLOAD_DIR = tmp_path / "staging"
     module.FINAL_DIR = tmp_path / "photos"
+    module.CODE_DIR = tmp_path / "codes"
     module.UPLOAD_DIR.mkdir()
     module.FINAL_DIR.mkdir()
     return module
@@ -57,6 +58,14 @@ def app_module(tmp_path):
 @pytest.fixture
 def client(app_module):
     return TestClient(app_module.app)
+
+
+def _request_delete_code(client, app_module):
+    response = client.post("/api/code/request", json={"action": "delete"})
+
+    assert response.status_code == 200
+    code_path = app_module.CODE_DIR / app_module.CODE_FILENAME
+    return json.loads(code_path.read_text(encoding="utf-8"))["code"]
 
 
 def test_read_layout_settings_defaults_when_file_is_absent(app_module):
@@ -351,17 +360,31 @@ def test_invalid_put_settings_returns_400_without_changing_file(client, app_modu
     assert settings_path.read_bytes() == original_contents
 
 
-def test_delete_missing_photo_returns_404(client):
-    assert client.delete("/api/photos/missing.jpg").status_code == 404
+def test_delete_missing_photo_returns_404(client, app_module):
+    response = client.delete("/api/photos/missing.jpg")
+
+    assert response.status_code == 404
+    assert list(app_module.FINAL_DIR.iterdir()) == []
+    assert not (app_module.CODE_DIR / app_module.CODE_FILENAME).exists()
 
 
 def test_delete_layout_settings_dotfile_is_rejected(client, app_module):
     (app_module.FINAL_DIR / LAYOUT_FILENAME).write_text("{}", encoding="utf-8")
+    photo_path = app_module.FINAL_DIR / "photo.jpg"
+    photo_path.write_bytes(b"photo")
+    code = _request_delete_code(client, app_module)
 
-    response = client.delete(f"/api/photos/{LAYOUT_FILENAME}")
+    response = client.delete(
+        f"/api/photos/{LAYOUT_FILENAME}", headers={"X-Frame-Code": code}
+    )
 
     assert response.status_code == 400
     assert (app_module.FINAL_DIR / LAYOUT_FILENAME).is_file()
+    success = client.delete(
+        "/api/photos/photo.jpg", headers={"X-Frame-Code": code}
+    )
+    assert success.status_code == 200
+    assert not photo_path.exists()
 
 
 def test_delete_encoded_path_traversal_is_rejected(client):
@@ -378,11 +401,30 @@ def test_delete_real_photo_removes_only_photo_and_preserves_settings(client, app
     display_path.write_text('{"width":1920,"height":1080}', encoding="utf-8")
     photo_path = app_module.FINAL_DIR / "photo.jpg"
     photo_path.write_bytes(b"photo")
+    code = _request_delete_code(client, app_module)
 
-    response = client.delete("/api/photos/photo.jpg")
+    response = client.delete(
+        "/api/photos/photo.jpg", headers={"X-Frame-Code": code}
+    )
 
     assert response.status_code == 200
     assert response.json() == {"ok": True, "deleted": "photo.jpg"}
     assert not photo_path.exists()
     assert layout_path.is_file()
     assert display_path.is_file()
+
+
+def test_delete_missing_photo_does_not_consume_code(client, app_module):
+    photo_b_path = app_module.FINAL_DIR / "photo-b.jpg"
+    photo_b_path.write_bytes(b"photo b")
+    code = _request_delete_code(client, app_module)
+    headers = {"X-Frame-Code": code}
+
+    missing = client.delete("/api/photos/photo-a.jpg", headers=headers)
+    success = client.delete("/api/photos/photo-b.jpg", headers=headers)
+
+    # A missing photo returns 404 before checking the code, so this request
+    # does not consume it.
+    assert missing.status_code == 404
+    assert success.status_code == 200
+    assert not photo_b_path.exists()
