@@ -152,6 +152,36 @@ autologins for the Wayland session. Reasons:
   `User=` cannot be a variable there — systemd does not expand it — so the account
   is written into the units and changing it means editing all three.
 
+**D14 — Behaviour settings live in the same file as the layout, and every process
+reads it.** `~/Pictures/.frame-layout.json` gains `sleep_delay_s`,
+`change_interval_s`, `change_count` and `sensitivity`. The uploader remains the only
+writer (SPEC D9); the mosaic and the presence monitor read the file and apply
+changes live without a restart. Command-line flags stay as the defaults used when a
+key is absent, so an older settings file keeps working. The filename is kept even
+though it now holds more than layout: one file, one writer, no migration.
+Ranges are enforced by the uploader: `sleep_delay_s` 0–3600 (0 = never sleep),
+`change_interval_s` 5–600, `change_count` 1–64 (clamped to the live tile count by
+the mosaic), `sensitivity` one of `off`, `normal`, `wide`, `wide_high`.
+
+**D15 — Destructive actions require a four-digit code shown on the frame.**
+Delete, shut down and restart each ask for a 4-digit code. The uploader generates
+it, writes it to `~/.cache/photo-frame/display-code.json` (a directory no HTTP
+route serves, so the code never travels to the browser), and the mosaic paints it
+full screen for 60 seconds. The code is valid 120 seconds, single use, invalidated
+by a newer request, and void after five wrong attempts. The proof is physical
+presence at the frame, not identity — that is deliberate: it stops an accidental
+tap and a passing guest, and it means these actions cannot be done remotely.
+
+**D16 — Power actions go through logind, authorised by one polkit rule.**
+`POST /api/power` with `{"action": "shutdown"|"restart"}` validates the code, then
+calls `systemctl poweroff`/`reboot` as the unprivileged service user. The privilege
+is a polkit rule granting `timpatrick` exactly
+`org.freedesktop.login1.power-off` and `org.freedesktop.login1.reboot`, installed by
+`deploy/install.sh`. No sudoers entry: that would hand the web process the ability
+to manage any unit as root. There is no idle auto-power-off, because a Pi cannot be
+woken remotely — only a physical switch brings it back.
+
+
 
 
 ## 3. Interfaces

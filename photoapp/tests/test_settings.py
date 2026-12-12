@@ -11,7 +11,22 @@ PHOTOAPP = Path(__file__).resolve().parents[1] / "app.py"
 MOSAIC = Path(__file__).resolve().parents[2] / "mosaic" / "mosaic.py"
 LAYOUT_FILENAME = ".frame-layout.json"
 DISPLAY_FILENAME = ".frame-display.json"
-DEFAULT_LAYOUT = {"grid": "2x6", "gap": 8, "background": "black"}
+DEFAULT_LAYOUT = {
+    "grid": "2x6",
+    "gap": 8,
+    "background": "black",
+    "sleep_delay_s": 30,
+    "change_interval_s": 20,
+    "change_count": 3,
+    "sensitivity": "normal",
+}
+LAYOUT_KEYS = {"grid", "gap", "background"}
+BEHAVIOUR_KEYS = {
+    "sleep_delay_s",
+    "change_interval_s",
+    "change_count",
+    "sensitivity",
+}
 ASSUMED_DISPLAY = {"width": 1920, "height": 1080, "source": "assumed"}
 
 
@@ -49,11 +64,34 @@ def test_read_layout_settings_defaults_when_file_is_absent(app_module):
 
 
 def test_layout_settings_round_trip(app_module):
-    settings = {"grid": "3x4", "gap": 12, "background": "white"}
+    settings = {
+        "grid": "3x4",
+        "gap": 12,
+        "background": "white",
+        "sleep_delay_s": 0,
+        "change_interval_s": 600,
+        "change_count": 64,
+        "sensitivity": "wide_high",
+    }
 
     app_module.write_layout_settings(settings)
 
     assert app_module.read_layout_settings() == settings
+
+
+def test_read_legacy_layout_settings_fills_behaviour_defaults(app_module):
+    legacy = {"grid": "3x4", "gap": 12, "background": "white"}
+    (app_module.FINAL_DIR / LAYOUT_FILENAME).write_text(
+        json.dumps(legacy), encoding="utf-8"
+    )
+
+    assert app_module.read_layout_settings() == {
+        **legacy,
+        "sleep_delay_s": 30,
+        "change_interval_s": 20,
+        "change_count": 3,
+        "sensitivity": "normal",
+    }
 
 
 @pytest.mark.parametrize(
@@ -74,10 +112,19 @@ def test_invalid_layout_settings_fall_back_to_defaults(app_module, contents):
     assert app_module.read_layout_settings() == DEFAULT_LAYOUT
 
 
-def test_write_layout_settings_is_atomic_and_writes_only_three_keys(app_module):
-    app_module.write_layout_settings(
-        {"grid": "3x4", "gap": 10, "background": "white", "ignored": "value"}
-    )
+def test_write_layout_settings_is_atomic_and_writes_all_seven_keys(
+    app_module, monkeypatch
+):
+    replacements = []
+    replace = app_module.os.replace
+
+    def record_replace(source, destination):
+        assert Path(source).is_file()
+        replacements.append((Path(source), Path(destination)))
+        replace(source, destination)
+
+    monkeypatch.setattr(app_module.os, "replace", record_replace)
+    app_module.write_layout_settings({**DEFAULT_LAYOUT, "ignored": "value"})
 
     settings_path = app_module.FINAL_DIR / LAYOUT_FILENAME
     assert settings_path.is_file()
@@ -85,7 +132,17 @@ def test_write_layout_settings_is_atomic_and_writes_only_three_keys(app_module):
         "grid",
         "gap",
         "background",
+        "sleep_delay_s",
+        "change_interval_s",
+        "change_count",
+        "sensitivity",
     }
+    assert len(replacements) == 1
+    temporary_path, replaced_path = replacements[0]
+    assert temporary_path.parent == app_module.FINAL_DIR
+    assert temporary_path.name.startswith(".frame-layout-")
+    assert replaced_path == settings_path
+    assert not temporary_path.exists()
     assert list(app_module.FINAL_DIR.iterdir()) == [settings_path]
 
 
@@ -162,6 +219,10 @@ def test_validate_layout_payload_merges_partial_payload_with_saved_settings(app_
         "grid": "3x4",
         "gap": 12,
         "background": "white",
+        "sleep_delay_s": 30,
+        "change_interval_s": 20,
+        "change_count": 3,
+        "sensitivity": "normal",
     }
 
 
@@ -187,7 +248,12 @@ def test_get_settings_returns_layout_display_and_options(client, app_module):
     assumed = client.get("/api/settings")
     assert assumed.status_code == 200
     assumed_body = assumed.json()
-    assert assumed_body["layout"] == DEFAULT_LAYOUT
+    assert assumed_body["layout"] == {
+        key: DEFAULT_LAYOUT[key] for key in LAYOUT_KEYS
+    }
+    assert assumed_body["behaviour"] == {
+        key: DEFAULT_LAYOUT[key] for key in BEHAVIOUR_KEYS
+    }
     assert assumed_body["display"] == ASSUMED_DISPLAY
     assert assumed_body["options"]
 
@@ -198,12 +264,80 @@ def test_get_settings_returns_layout_display_and_options(client, app_module):
     assert mosaic_display == {"width": 1280, "height": 720, "source": "mosaic"}
 
 
+def test_settings_response_splits_layout_and_behaviour_keys(client):
+    body = client.get("/api/settings").json()
+
+    assert set(body["layout"]) == LAYOUT_KEYS
+    assert set(body["behaviour"]) == BEHAVIOUR_KEYS
+
+
 def test_put_settings_updates_layout_returned_by_get(client):
     response = client.put("/api/settings", json={"grid": "3x4"})
 
     assert response.status_code == 200
     assert response.json()["layout"]["grid"] == "3x4"
     assert client.get("/api/settings").json()["layout"]["grid"] == "3x4"
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        pytest.param("sleep_delay_s", -1, id="sleep-delay-below-minimum"),
+        pytest.param("sleep_delay_s", 3601, id="sleep-delay-above-maximum"),
+        pytest.param("change_interval_s", 4, id="change-interval-below-minimum"),
+        pytest.param("change_interval_s", 601, id="change-interval-above-maximum"),
+        pytest.param("change_count", 0, id="change-count-below-minimum"),
+        pytest.param("change_count", 65, id="change-count-above-maximum"),
+        pytest.param("sensitivity", "turbo", id="invalid-sensitivity"),
+    ],
+)
+def test_put_settings_rejects_invalid_behaviour_values(client, field, value):
+    response = client.put("/api/settings", json={field: value})
+
+    assert response.status_code == 400
+    assert field in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        pytest.param("sleep_delay_s", 0, id="sleep-delay-minimum"),
+        pytest.param("sleep_delay_s", 3600, id="sleep-delay-maximum"),
+        pytest.param("change_interval_s", 5, id="change-interval-minimum"),
+        pytest.param("change_interval_s", 600, id="change-interval-maximum"),
+        pytest.param("change_count", 1, id="change-count-minimum"),
+        pytest.param("change_count", 64, id="change-count-maximum"),
+        pytest.param("sensitivity", "off", id="sensitivity-off"),
+        pytest.param("sensitivity", "normal", id="sensitivity-normal"),
+        pytest.param("sensitivity", "wide", id="sensitivity-wide"),
+        pytest.param("sensitivity", "wide_high", id="sensitivity-wide-high"),
+    ],
+)
+def test_put_settings_accepts_behaviour_boundaries(client, field, value):
+    response = client.put("/api/settings", json={field: value})
+
+    assert response.status_code == 200
+    assert response.json()["behaviour"][field] == value
+
+
+def test_put_behaviour_settings_preserves_saved_layout(client, app_module):
+    saved_layout = {"grid": "4x3", "gap": 12, "background": "white"}
+    app_module.write_layout_settings(saved_layout)
+
+    response = client.put(
+        "/api/settings",
+        json={
+            "sleep_delay_s": 0,
+            "change_interval_s": 600,
+            "change_count": 64,
+            "sensitivity": "wide_high",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["layout"] == saved_layout
+    saved = app_module.read_layout_settings()
+    assert {key: saved[key] for key in LAYOUT_KEYS} == saved_layout
 
 
 def test_invalid_put_settings_returns_400_without_changing_file(client, app_module):

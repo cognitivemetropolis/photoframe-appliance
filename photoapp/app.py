@@ -117,7 +117,15 @@ def _valid_layout_grid(grid: object) -> bool:
 
 
 def read_layout_settings() -> dict:
-    defaults = {"grid": "2x6", "gap": 8, "background": "black"}
+    defaults = {
+        "grid": "2x6",
+        "gap": 8,
+        "background": "black",
+        "sleep_delay_s": 30,
+        "change_interval_s": 20,
+        "change_count": 3,
+        "sensitivity": "normal",
+    }
     try:
         with (FINAL_DIR / LAYOUT_FILENAME).open("r", encoding="utf-8") as handle:
             settings = json.load(handle)
@@ -125,11 +133,24 @@ def read_layout_settings() -> dict:
             return defaults
         merged = {**defaults, **settings}
         if (
-            set(merged) != set(defaults)
+            any(key not in defaults for key in settings)
             or not _valid_layout_grid(merged["grid"])
             or type(merged["gap"]) is not int
             or not 0 <= merged["gap"] <= 64
             or merged["background"] not in {"black", "white"}
+            or type(merged["sleep_delay_s"]) is not int
+            or not 0 <= merged["sleep_delay_s"] <= 3600
+            or type(merged["change_interval_s"]) is not int
+            or not 5 <= merged["change_interval_s"] <= 600
+            or type(merged["change_count"]) is not int
+            or not 1 <= merged["change_count"] <= 64
+            or not isinstance(merged["sensitivity"], str)
+            or merged["sensitivity"] not in {
+                "off",
+                "normal",
+                "wide",
+                "wide_high",
+            }
         ):
             return defaults
         return {key: merged[key] for key in defaults}
@@ -139,7 +160,16 @@ def read_layout_settings() -> dict:
 
 def write_layout_settings(settings: dict) -> None:
     FINAL_DIR.mkdir(parents=True, exist_ok=True)
-    data = {key: settings[key] for key in ("grid", "gap", "background")}
+    defaults = {
+        "grid": "2x6",
+        "gap": 8,
+        "background": "black",
+        "sleep_delay_s": 30,
+        "change_interval_s": 20,
+        "change_count": 3,
+        "sensitivity": "normal",
+    }
+    data = {key: settings.get(key, value) for key, value in defaults.items()}
     fd, temporary_name = tempfile.mkstemp(prefix=".frame-layout-", dir=FINAL_DIR)
     temporary = Path(temporary_name)
     try:
@@ -213,7 +243,15 @@ def validate_layout_payload(payload: dict) -> dict:
     if not isinstance(payload, dict):
         raise HTTPException(400, "payload: must be an object")
     merged = read_layout_settings()
-    allowed = {"grid", "gap", "background"}
+    allowed = {
+        "grid",
+        "gap",
+        "background",
+        "sleep_delay_s",
+        "change_interval_s",
+        "change_count",
+        "sensitivity",
+    }
     for key in payload:
         if key not in allowed:
             raise HTTPException(400, f"{key}: unknown field")
@@ -227,6 +265,30 @@ def validate_layout_payload(payload: dict) -> dict:
         "white",
     }:
         raise HTTPException(400, "background: must be 'black' or 'white'")
+    if (
+        type(merged["sleep_delay_s"]) is not int
+        or not 0 <= merged["sleep_delay_s"] <= 3600
+    ):
+        raise HTTPException(400, "sleep_delay_s: must be an integer from 0 to 3600")
+    if (
+        type(merged["change_interval_s"]) is not int
+        or not 5 <= merged["change_interval_s"] <= 600
+    ):
+        raise HTTPException(400, "change_interval_s: must be an integer from 5 to 600")
+    if (
+        type(merged["change_count"]) is not int
+        or not 1 <= merged["change_count"] <= 64
+    ):
+        raise HTTPException(400, "change_count: must be an integer from 1 to 64")
+    if not isinstance(merged["sensitivity"], str) or merged["sensitivity"] not in {
+        "off",
+        "normal",
+        "wide",
+        "wide_high",
+    }:
+        raise HTTPException(
+            400, "sensitivity: must be 'off', 'normal', 'wide' or 'wide_high'"
+        )
     return merged
 
 
@@ -489,7 +551,16 @@ def _settings_response() -> dict:
     layout = read_layout_settings()
     display = read_display_info()
     return {
-        "layout": layout,
+        "layout": {key: layout[key] for key in ("grid", "gap", "background")},
+        "behaviour": {
+            key: layout[key]
+            for key in (
+                "sleep_delay_s",
+                "change_interval_s",
+                "change_count",
+                "sensitivity",
+            )
+        },
         "display": display,
         "options": layout_options(display["width"], display["height"], layout["gap"]),
     }
