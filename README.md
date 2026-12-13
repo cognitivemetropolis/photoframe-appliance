@@ -34,9 +34,13 @@ project, and two of its design decisions come directly from that board:
   between boots (systemd persists an approximate clock). An optional DS3231 at I2C `0x68`
   would fix that and does not conflict with the sensor at `0x5A`.
 
-Other boards (3 B+, 4, 5, Zero 2 W) will run the code, but the memory limits are sized for
-415 MB and a board with two radios changes the networking decision entirely. **Verify on
-real hardware before promising it.**
+**Do not substitute a bigger or faster board.** The enclosure is designed around this
+board's shape, and the sensor sits directly above the SoC in a vented case. A Pi 4 or 5
+puts several times more heat into that same airspace, which is precisely what the presence
+sensor is compensating against — the measured margin (resting `presence_value` 17, peak 45
+during twenty uploads, trip point 120) was earned with the A+ and that ventilation, and a
+hotter SoC would erode it. A board with two radios would change the networking decision
+entirely as well.
 
 Also needed: an HDMI panel (1920x1080 preferred; the mosaic adapts to whatever is there),
 the **STHS34PF80** presence sensor on I2C bus 1 at `0x5A` (optional at runtime — without

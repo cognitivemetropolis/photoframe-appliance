@@ -6,8 +6,9 @@ supply are the card, the sensor and the panel.
 
 ## What you need
 
-- Raspberry Pi 3 A+ (or any board with one wifi radio, HDMI and I2C), 415 MB RAM is
-  enough — this build runs in that.
+- Raspberry Pi 3 A+. **Use this board, not a bigger one**: the case is shaped for it, the
+  sensor sits above the SoC, and the measured detection margin assumes the A+'s heat output
+  with that case's ventilation. 415 MB RAM is enough — this build runs in that.
 - STHS34PF80 on I2C bus 1 at `0x5A` (optional at runtime: without it the frame still
   uploads photos and shows them, it just never sleeps the panel).
 - HDMI panel, keyboard for the first boot or SSH if the image has it enabled.
