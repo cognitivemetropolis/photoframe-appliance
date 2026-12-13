@@ -28,8 +28,8 @@ is deliberately not in this repository.
 Consequences to state plainly: no internet and no NTP on the frame, so the clock free
 runs between boots (systemd keeps an approximate clock; this board has no RTC). A
 DS3231 at I2C `0x68` would fix that and does not conflict with the sensor at `0x5A`.
-The uploader listens on **8080**, so guests need `http://192.168.50.1:8080` until the
-app also answers on port 80 — do that before this is handed to anyone.
+The uploader listens on **80** so guests only ever type `http://192.168.50.1`; the
+unit grants `CAP_NET_BIND_SERVICE` because the service runs unprivileged.
 
 ### Switching modes, and the safety net
 
@@ -60,7 +60,7 @@ Three things that cost time during the first switch:
 
 | Unit | What it does | Starts at | Restart |
 |---|---|---|---|
-| `photo-drop.service` | uploader on `0.0.0.0:8080` | multi-user | always, 5 s |
+| `photo-drop.service` | uploader on `0.0.0.0:80` | multi-user | always, 5 s |
 | `photo-mosaic.service` | draws the photo grid on the HDMI output | graphical | always, 10 s |
 | `photo-pir.service` | presence sensor: sleeps and wakes the display | graphical | always, 5 s |
 
@@ -73,7 +73,7 @@ One file, `/etc/default/photo-frame`, sourced by all three units:
 | `PHOTO_FRAME_DIR` | `/home/timpatrick/Pictures` | the photo library; uploader writes it, mosaic draws it |
 | `PHOTO_DROP_UPLOAD_DIR` | `/home/timpatrick/.cache/photo-drop` | staging for uploads in flight |
 | `PHOTO_DROP_HOST` | `0.0.0.0` | listen on all interfaces |
-| `PHOTO_DROP_PORT` | `8080` | port the phone connects to |
+| `PHOTO_DROP_PORT` | `80` | port the phone connects to |
 | `PHOTO_DISPLAY_OUTPUT` | `HDMI-A-1` | output the presence monitor switches off and on |
 
 The account is not a variable: systemd does not expand `EnvironmentFile` values

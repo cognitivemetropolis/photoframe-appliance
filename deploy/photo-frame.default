@@ -10,5 +10,7 @@
 PHOTO_FRAME_DIR=/home/timpatrick/Pictures
 PHOTO_DROP_UPLOAD_DIR=/home/timpatrick/.cache/photo-drop
 PHOTO_DROP_HOST=0.0.0.0
-PHOTO_DROP_PORT=8080
+# Port 80 is guest-facing because all DNS resolves to the frame; the service user
+# needs the capability granted in its unit file below to bind it.
+PHOTO_DROP_PORT=80
 PHOTO_DISPLAY_OUTPUT=HDMI-A-1

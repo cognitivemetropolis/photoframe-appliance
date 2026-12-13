@@ -38,7 +38,7 @@ releases; the script detects and installs the correct package automatically.
 On any phone or laptop on the same network, open:
 
 ```
-http://<pi-ip>:8080
+http://<pi-ip>
 ```
 
 Find the Pi's IP with `hostname -I | awk '{print $1}'`.
@@ -83,7 +83,7 @@ The completed-photo directory uses `--final-dir`, then
 python app.py --upload-dir /var/tmp/photo-drop --final-dir ~/Pictures
 
 # Custom directory via env var (works with `uvicorn app:app` too)
-PHOTO_DROP_UPLOAD_DIR=/mnt/photos uvicorn app:app --host 0.0.0.0 --port 8080
+PHOTO_DROP_UPLOAD_DIR=/mnt/photos uvicorn app:app --host 0.0.0.0 --port 8080  # local development; appliance uses port 80 with CAP_NET_BIND_SERVICE
 
 # All CLI flags
 python app.py --upload-dir /srv/photo-staging --final-dir ~/Pictures --host 0.0.0.0 --port 9090
@@ -96,7 +96,7 @@ python app.py --upload-dir /srv/photo-staging --final-dir ~/Pictures --host 0.0.
 | `--upload-dir` | `~/.cache/photo-drop` (or `$PHOTO_DROP_UPLOAD_DIR`) | Private staging and conversion directory |
 | `--final-dir` | `~/Pictures` (or `$PHOTO_DROP_FINAL_DIR`) | Destination for completed photos |
 | `--host` | `0.0.0.0` | Bind host |
-| `--port` | `8080` | Bind port |
+| `--port` | `80` | Bind port |
 
 The systemd service stages files in `/var/lib/photo-drop/uploads`; the installer
 sets the final directory to the invoking user's `~/Pictures` and grants only the
@@ -107,13 +107,13 @@ traverse-only access on the user's home directory and read/write access on
 ## Run as a production-like server
 
 ```bash
-uvicorn app:app --host 0.0.0.0 --port 8080
+uvicorn app:app --host 0.0.0.0 --port 80
 ```
 
 You can still set the upload directory via env var:
 
 ```bash
-PHOTO_DROP_UPLOAD_DIR=/srv/photos uvicorn app:app --host 0.0.0.0 --port 8080
+PHOTO_DROP_UPLOAD_DIR=/srv/photos uvicorn app:app --host 0.0.0.0 --port 80
 ```
 
 ## Tests

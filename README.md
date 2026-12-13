@@ -9,7 +9,7 @@ page on the local network.
 
 ```
    iPhone / Android                    Raspberry Pi (this repo)
-   ┌──────────────┐   HTTP :8080   ┌───────────────────────────────┐
+   ┌──────────────┐   HTTP :80     ┌───────────────────────────────┐
    │ Safari       │ ─────────────▶ │ photo-drop    uploads, gallery │
    │ upload page  │                │ photo-mosaic  draws the grid   │
    └──────────────┘                │ photo-pir     presence sensor  │
@@ -28,7 +28,7 @@ it is built this way.
 
 | Unit | Role | Starts at |
 |---|---|---|
-| `photo-drop.service` | uploader and gallery, HTTP on `0.0.0.0:8080` | multi-user |
+| `photo-drop.service` | uploader and gallery, HTTP on `0.0.0.0:80` | multi-user |
 | `photo-mosaic.service` | draws the photo grid on the HDMI output | graphical |
 | `photo-pir.service` | presence sensor: sleeps and wakes the display | graphical |
 
@@ -86,7 +86,7 @@ copies kept, and the services started again on the code that is now on disk.
 
 ## Using it
 
-Open `http://<pi-address>:8080` on a phone on the same network. Three sections:
+Open `http://192.168.50.1` on a phone joined to the `PhotoFrame` network. Three sections:
 **Upload** (multi-select, one request per photo, real progress), **Photos**
 (newest first, delete with confirmation), **Layout** (grid presets with the tile
 size each would produce, a custom `ROWSxCOLS` field, gap and background). Saving a
