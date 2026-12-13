@@ -84,6 +84,24 @@ whichever flag responds first — motion in practice, presence for someone sitti
 still. `presence` alone was previously selected in the unit, which is why motion was
 read and ignored.
 
+### Inside the enclosure
+
+The sensor sits directly above the SoC in a vented case behind a small aperture, and
+that was measured rather than assumed (one thermopile, and its own heating moves the
+baseline it compensates against):
+
+| Situation | `presence_value` | Triggers |
+|---|---|---|
+| Empty room, cased, resting | median 17, range −22…46 | none |
+| During 20 consecutive uploads | median 9, peak 45 | none |
+| Walking person, 10 ft | up to 5393 | wake in 107 ms, panel asleep 92 s |
+
+So the 120 threshold keeps a wide margin in the finished build. Ventilation is what
+buys that: hot air has to escape sideways rather than collect under the sensor. A
+sealed case, or one where the sensor is pressed against a lid heated from below, will
+raise the resting value and produce wakes with nobody there. If that ever appears,
+re-run the empty-room sample before changing any threshold.
+
 The panel is slept with `wlopm` (DPMS) and woken in two steps: `wlr-randr --on` to
 restore an output the compositor disabled when the monitor dropped its link, then
 `wlopm --on`. Do not use bare `wlr-randr --off` for sleep — it removes the output
