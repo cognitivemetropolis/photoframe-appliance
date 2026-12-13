@@ -105,6 +105,18 @@ it makes the failure mode (no remote deletion) a stated decision rather than a
 surprise.
 
 
+**A panel that sleeps by dropping its link takes the kiosk's output with it.** The
+presence monitor's wakes were firing on time (0.1–0.2 s after presence) and the
+screen still stayed dark. `wlr-randr --off` does not blank the panel, it removes the
+output from the compositor; `wlopm --off` uses DPMS and is better, but this monitor
+drops its HDMI link on power-off anyway, at which point labwc marks `HDMI-A-1`
+disabled and substitutes a headless `NOOP-1` that the kiosk happily draws into. Touch
+the mouse and the compositor re-maps the window, which is why input appeared to fix
+it. *Rule:* waking from sleep is two steps — re-enable the output with
+`wlr-randr --output <name> --on`, then clear the DPMS state with `wlopm --on` — and
+when a screen is dark, check `wlr-randr` for `Enabled: no` and a `NOOP` output before
+suspecting the sensor.
+
 ## Deployment
 
 **A deploy is a push, not a pull.** The frame's `~/PhotoFrame` is a copy, not a git

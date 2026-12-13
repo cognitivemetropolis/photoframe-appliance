@@ -58,6 +58,12 @@ ranges and writes atomically. `sensitivity` maps to the sensor registers as
 gain, offset 16 (a starting value to be measured on the hardware); `off` leaves the
 sensor alone and never touches the display.
 
+The panel is slept with `wlopm` (DPMS) and woken in two steps: `wlr-randr --on` to
+restore an output the compositor disabled when the monitor dropped its link, then
+`wlopm --on`. Do not use bare `wlr-randr --off` for sleep — it removes the output
+rather than blanking it, and the kiosk ends up drawing into a headless `NOOP`
+output while the screen stays dark.
+
 ## Protected actions and the on-frame code
 
 Delete, shut down and restart require a four-digit code that only appears on the
