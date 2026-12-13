@@ -74,11 +74,11 @@
       <label for="sensitivity">Presence sensitivity</label>
       <select id="sensitivity">
         <option value="off">Off</option>
-        <option value="normal">Normal</option>
-        <option value="wide">Wide</option>
-        <option value="wide_high">Wide maximum</option>
+        <option value="normal">Normal (hardware defaults)</option>
+        <option value="high">High (threshold 120, both directions)</option>
+        <option value="maximum">Maximum (threshold 80, both directions)</option>
       </select>
-      <p class="hint">presence sensor sensitivity; higher wakes from further away</p>
+      <p class="hint">presence sensitivity; higher wakes from further away, at the cost of more false wakes</p>
       <p id="settingsStatus" class="status"></p>
     </div>
     <p id="layoutStatus" class="status"></p>

@@ -162,6 +162,8 @@ def read_layout_settings() -> dict:
             or merged["sensitivity"] not in {
                 "off",
                 "normal",
+                "high",
+                "maximum",
                 "wide",
                 "wide_high",
             }
@@ -350,11 +352,14 @@ def validate_layout_payload(payload: dict) -> dict:
     if not isinstance(merged["sensitivity"], str) or merged["sensitivity"] not in {
         "off",
         "normal",
+        "high",
+        "maximum",
         "wide",
         "wide_high",
     }:
         raise HTTPException(
-            400, "sensitivity: must be 'off', 'normal', 'wide' or 'wide_high'"
+            400,
+            "sensitivity: must be 'off', 'normal', 'high', 'maximum' (or the legacy 'wide', 'wide_high')",
         )
     return merged
 

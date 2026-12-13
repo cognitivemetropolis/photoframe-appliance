@@ -23,12 +23,140 @@ from typing import Optional
 
 SETTINGS_PATH = Path.home() / "Pictures" / ".frame-layout.json"
 SENSITIVITY_LEVELS = {
-    "off": (None, None),
-    "normal": (False, 0),
-    "wide": (True, 0),
-    # 16 is a starting value to measure on the hardware, not a documented optimum.
-    "wide_high": (True, 16),
+    "off": (None, None, None),
+    "normal": (200, 200, False),
+    "high": (120, 120, True),
+    "maximum": (80, 80, True),
 }
+SENSITIVITY_ALIASES = {"wide": "high", "wide_high": "maximum"}
+SENSITIVITY_CHOICES = tuple(SENSITIVITY_LEVELS) + tuple(SENSITIVITY_ALIASES)
+
+PRESENCE_THS = 0x20
+MOTION_THS = 0x22
+ALGO_CONFIG = 0x28
+SEL_ABS = 0x02
+
+# CTRL0 gain and SENS_DATA are deliberately never written: wide mode reduces
+# gain 8x and disables the embedded algorithms, while SENS_DATA holds the
+# unit's factory ambient-compensation calibration.
+
+
+def canonical_sensitivity(level: str) -> str:
+    """Resolve the legacy UI names to the current sensitivity level names."""
+    return SENSITIVITY_ALIASES.get(level, level)
+
+
+def _read_embedded_function(sensor: object, address: int, length: int) -> bytes:
+    """Read embedded function bytes, using the driver's helper when available."""
+    reader = getattr(sensor, "_read_embedded_function", None)
+    if callable(reader):
+        return bytes(reader(address, length))
+
+    # Current Adafruit releases expose the embedded write helper but not a read
+    # helper. Mirror its access sequence through the library's I2CDevice.
+    current_odr = sensor._odr
+    sensor._safe_set_odr(current_odr, 0)
+    sensor._func_cfg_access = True
+    try:
+        with sensor.i2c_device as i2c:
+            page_rw = bytearray(1)
+            i2c.write_then_readinto(bytes([0x11]), page_rw)
+            page_rw[0] &= ~0x40
+            i2c.write(bytes([0x11, page_rw[0]]))
+            i2c.write(bytes([0x08, address]))
+            result = bytearray(length)
+            i2c.write_then_readinto(bytes([0x09]), result)
+        return bytes(result)
+    finally:
+        sensor._func_cfg_access = False
+        sensor._safe_set_odr(0, current_odr)
+
+
+def apply_sensitivity(sensor: object, level: str) -> dict[str, object]:
+    """Apply one sensitivity level and return embedded-register readbacks."""
+    presence_threshold, motion_threshold, use_absolute = SENSITIVITY_LEVELS[level]
+
+    if level != "off":
+        sensor._write_embedded_function(
+            PRESENCE_THS, int(presence_threshold).to_bytes(2, "little")
+        )
+        sensor._write_embedded_function(
+            MOTION_THS, int(motion_threshold).to_bytes(2, "little")
+        )
+
+    # SEL_ABS is a read/modify/write so all unrelated ALGO_CONFIG bits survive.
+    config_before = _read_embedded_function(sensor, ALGO_CONFIG, 1)[0]
+    if level != "off":
+        config_after = (
+            config_before | SEL_ABS
+            if use_absolute
+            else config_before & ~SEL_ABS
+        )
+        sensor._write_embedded_function(ALGO_CONFIG, bytes([config_after]))
+    else:
+        config_after = config_before
+
+    readbacks: dict[str, object] = {"algo_config": config_after}
+    if level != "off":
+        # Readbacks are useful diagnostics; the requested values remain in the
+        # log if this driver version cannot read embedded registers.
+        try:
+            readbacks["presence_ths"] = int.from_bytes(
+                _read_embedded_function(sensor, PRESENCE_THS, 2), "little"
+            )
+            readbacks["motion_ths"] = int.from_bytes(
+                _read_embedded_function(sensor, MOTION_THS, 2), "little"
+            )
+            readbacks["algo_config"] = _read_embedded_function(
+                sensor, ALGO_CONFIG, 1
+            )[0]
+        except (AttributeError, NotImplementedError):
+            readbacks.pop("presence_ths", None)
+            readbacks.pop("motion_ths", None)
+
+        # Keep this last: AN5867's algorithm reinitialization follows the writes.
+        sensor._algorithm_reset()
+    else:
+        try:
+            readbacks["presence_ths"] = int.from_bytes(
+                _read_embedded_function(sensor, PRESENCE_THS, 2), "little"
+            )
+            readbacks["motion_ths"] = int.from_bytes(
+                _read_embedded_function(sensor, MOTION_THS, 2), "little"
+            )
+            readbacks["algo_config"] = _read_embedded_function(
+                sensor, ALGO_CONFIG, 1
+            )[0]
+        except (AttributeError, NotImplementedError):
+            pass
+
+    return readbacks
+
+
+def sensitivity_log_line(
+    prefix: str, level: str, readbacks: dict[str, object]
+) -> str:
+    """Format the startup/live sensitivity status as a single log line."""
+    presence_threshold, motion_threshold, use_absolute = SENSITIVITY_LEVELS[level]
+    if level == "off":
+        presence_text = motion_text = "unchanged"
+        abs_text = "on" if int(readbacks["algo_config"]) & SEL_ABS else "off"
+    else:
+        presence_text = str(presence_threshold)
+        motion_text = str(motion_threshold)
+        abs_text = "on" if use_absolute else "off"
+
+    values = ",".join(
+        f"{name}=0x{value:04X}"
+        if name.endswith("_ths")
+        else f"{name}=0x{value:02X}"
+        for name, value in readbacks.items()
+    )
+    register_text = f" readback=[{values}]" if values else ""
+    return (
+        f"{prefix}: level={level} presence_ths={presence_text} "
+        f"motion_ths={motion_text} SEL_ABS={abs_text}{register_text}"
+    )
 
 
 def read_behavior_settings() -> dict[str, object]:
@@ -630,10 +758,10 @@ def run_sths34pf80(args: argparse.Namespace) -> int:
     settings = read_behavior_settings()
     configured_sensitivity = settings.get("sensitivity")
     sensitivity = (
-        configured_sensitivity
+        canonical_sensitivity(configured_sensitivity)
         if isinstance(configured_sensitivity, str)
-        and configured_sensitivity in SENSITIVITY_LEVELS
-        else args.sensitivity
+        and configured_sensitivity in SENSITIVITY_CHOICES
+        else canonical_sensitivity(args.sensitivity)
     )
     initial_delay = valid_sleep_delay(settings.get("sleep_delay_s"))
     if initial_delay is not None:
@@ -651,13 +779,9 @@ def run_sths34pf80(args: argparse.Namespace) -> int:
         )
         return 2
 
-    gain_mode, sensor_sensitivity = SENSITIVITY_LEVELS[sensitivity]
-    if sensitivity != "off":
-        sensor.gain_mode = gain_mode
-        sensor.sensitivity = sensor_sensitivity
+    sensitivity_readbacks = apply_sensitivity(sensor, sensitivity)
     print(
-        f"Sensitivity applied: level={sensitivity} "
-        f"gain_mode={sensor.gain_mode} sensitivity={sensor.sensitivity}",
+        sensitivity_log_line("Sensitivity applied", sensitivity, sensitivity_readbacks),
         flush=True,
     )
 
@@ -707,53 +831,37 @@ def run_sths34pf80(args: argparse.Namespace) -> int:
                 configured_sensitivity = live_settings.get("sensitivity")
                 if (
                     isinstance(configured_sensitivity, str)
-                    and configured_sensitivity in SENSITIVITY_LEVELS
-                    and configured_sensitivity != sensitivity
-                    and (
-                        configured_sensitivity != args.sensitivity
-                        or sensitivity == "off"
-                    )
+                    and configured_sensitivity in SENSITIVITY_CHOICES
+                    and canonical_sensitivity(configured_sensitivity)
+                    != sensitivity
                 ):
                     old_sensitivity = sensitivity
-                    gain_mode, sensor_sensitivity = SENSITIVITY_LEVELS[
-                        configured_sensitivity
-                    ]
-                    previous_registers: Optional[tuple[object, object]] = None
+                    new_sensitivity = canonical_sensitivity(configured_sensitivity)
                     try:
-                        if configured_sensitivity != "off":
-                            previous_registers = (
-                                sensor.gain_mode,
-                                sensor.sensitivity,
-                            )
-                            sensor.gain_mode = gain_mode
-                            sensor.sensitivity = sensor_sensitivity
-                        register_gain_mode = sensor.gain_mode
-                        register_sensitivity = sensor.sensitivity
+                        sensitivity_readbacks = apply_sensitivity(
+                            sensor, new_sensitivity
+                        )
                     except Exception as exc:
-                        if previous_registers is not None:
-                            try:
-                                sensor.gain_mode = previous_registers[0]
-                                sensor.sensitivity = previous_registers[1]
-                            except Exception:
-                                pass
                         if not sensitivity_write_warning_logged:
                             print(
                                 f"WARNING: Could not apply sensitivity level "
-                                f"{configured_sensitivity}; keeping "
+                                f"{new_sensitivity}; keeping "
                                 f"{old_sensitivity} in use: {exc}",
                                 file=sys.stderr,
                                 flush=True,
                             )
                             sensitivity_write_warning_logged = True
                     else:
-                        sensitivity = configured_sensitivity
+                        sensitivity = new_sensitivity
                         display.policy.set_enabled(
                             args.display_control != "none" and sensitivity != "off"
                         )
                         print(
-                            f"Sensitivity changed: old={old_sensitivity} "
-                            f"new={sensitivity} gain_mode={register_gain_mode} "
-                            f"sensitivity={register_sensitivity}",
+                            sensitivity_log_line(
+                                "Sensitivity changed",
+                                sensitivity,
+                                sensitivity_readbacks,
+                            ),
                             flush=True,
                         )
                 updated_delay = valid_sleep_delay(
@@ -968,7 +1076,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--sensitivity",
-        choices=tuple(SENSITIVITY_LEVELS),
+        choices=SENSITIVITY_CHOICES,
         default="normal",
         help="STHS34PF80 sensitivity level. Default: normal.",
     )
