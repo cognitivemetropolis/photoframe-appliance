@@ -9,7 +9,7 @@ change silently.
 A Raspberry Pi 3 A+ (512 MB RAM, one HDMI output) driving a monitor on a wall.
 It behaves like a digital photo frame:
 
-- **photoapp** — phones on the LAN upload photos at `http://<pi>:8080`.
+- **photoapp** — phones on the frame's own wifi upload photos at `http://192.168.50.1`.
 - **mosaic** — a full-screen PyQt5 kiosk shows a grid of photos that slowly
   rotates a few tiles at a time.
 - **pir** — an STHS34PF80 IR presence sensor (or a GPIO PIR) wakes the display
@@ -19,7 +19,7 @@ The three processes never call each other. They are joined only by a directory
 and by the display.
 
 ```
-   phone ──HTTP 8080──► photoapp ──publishes──►  PHOTO_FRAME_DIR
+   phone ──HTTP 80──► photoapp ──publishes──►  PHOTO_FRAME_DIR
                                                       │
                                                       │ recursive scan, 5 s
                                                       ▼
@@ -277,7 +277,7 @@ def plan_rescan(old_files, new_files, slot_paths, total_cells, rng) -> list[tupl
 
 | Unit | User | Start | Notes |
 |---|---|---|---|
-| `photo-drop.service` | `photo-drop` | network-online | port 8080, `MemoryHigh=250M`/`MemoryMax=400M` |
+| `photo-drop.service` | `photo-drop` | network-online | port 80 (CAP_NET_BIND_SERVICE), `MemoryHigh=250M`/`MemoryMax=400M` |
 | `photo-frame-mosaic.service` | desktop user | graphical.target | `Restart=always`, 10 s backoff |
 | `pir-monitor.service` | desktop user | graphical.target | needs the compositor's Wayland socket |
 

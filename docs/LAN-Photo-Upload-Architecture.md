@@ -1,5 +1,7 @@
 # LAN Photo Upload App — Architecture Document
 
+**Superseded in part (2026-12-13):** the appliance now serves its own wifi access point (`PhotoFrame`, 192.168.50.1) instead of joining a LAN, and the uploader listens on port 80. Everything here about the upload flow, the directory hand-off and the three-process split still holds; the port and network assumptions do not.
+
 **Author:** CogtropolisBot  
 **Date:** 2026-08-01  
 **Status:** Design Phase
