@@ -289,7 +289,7 @@ class DisplayController:
             env["DISPLAY"] = self.args.x_display
             env["XAUTHORITY"] = self.args.xauthority
             return env
-        if self.args.display_control == "wlr-randr":
+        if self.args.display_control in ("wlr-randr", "wlopm"):
             env = os.environ.copy()
             env["XDG_RUNTIME_DIR"] = self.args.xdg_runtime_dir
             env["WAYLAND_DISPLAY"] = self.args.wayland_display
@@ -343,6 +343,12 @@ class DisplayController:
                 "--output",
                 self.args.display_output,
                 "--on" if action == "on" else "--off",
+            ]
+        if self.args.display_control == "wlopm":
+            return [
+                "wlopm",
+                "--on" if action == "on" else "--off",
+                self.args.display_output,
             ]
         if self.args.display_control == "xset":
             return ["xset", "dpms", "force", "on" if action == "on" else "off"]
@@ -842,6 +848,32 @@ def run_display_probe(args: argparse.Namespace) -> int:
             return 1
         return 0
 
+    if args.display_control == "wlopm":
+        try:
+            completed = subprocess.run(
+                ["wlopm"],
+                check=False,
+                timeout=args.display_timeout,
+                env=controller.environment(),
+                capture_output=True,
+                text=True,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"Current output state: could not query wlopm ({exc})")
+            return 1
+        for line in (completed.stdout or "").splitlines():
+            fields = line.split()
+            if fields and fields[0] == args.display_output:
+                state = fields[1] if len(fields) > 1 else "unknown"
+                print(f"Current output state: {state}")
+                break
+        else:
+            print(f"Current output state: {args.display_output} not found")
+        if completed.returncode != 0:
+            print(f"wlopm exited {completed.returncode}: {completed.stderr.strip()}")
+            return 1
+        return 0
+
     if args.display_control == "xrandr":
         try:
             completed = subprocess.run(
@@ -955,14 +987,26 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--display-control",
-        choices=("none", "vcgencmd", "wlr-randr", "xset", "xrandr", "command"),
+        choices=(
+            "none",
+            "vcgencmd",
+            "wlr-randr",
+            "wlopm",
+            "xset",
+            "xrandr",
+            "command",
+        ),
         default="none",
-        help="How to control the attached monitor. Default: none.",
+        help=(
+            "How to control the attached monitor. wlopm uses DPMS power management "
+            "and keeps the output alive, unlike wlr-randr --off, which removes it "
+            "and breaks Qt kiosks. Default: none."
+        ),
     )
     parser.add_argument(
         "--display-output",
         default="HDMI-A-1",
-        help="Display output name for wlr-randr/xrandr. Default: HDMI-A-1.",
+        help="Display output name for wlr-randr/wlopm/xrandr. Default: HDMI-A-1.",
     )
     parser.add_argument(
         "--sleep-delay",
