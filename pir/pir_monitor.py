@@ -309,6 +309,45 @@ class DisplayController:
 
         env = self.environment()
 
+        if action == "on" and self.args.display_control == "wlopm":
+            # DPMS off can drop the HDMI link; labwc then substitutes a headless
+            # output, so the panel comes back only when the real output is re-enabled.
+            try:
+                subprocess.run(
+                    ["wlr-randr", "--output", self.args.display_output, "--on"],
+                    check=True,
+                    timeout=self.args.display_timeout,
+                    env=env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+            except FileNotFoundError:
+                print(
+                    "WARNING: Display re-enable command not found: wlr-randr",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            except subprocess.CalledProcessError as exc:
+                message = exc.stderr.strip() if exc.stderr else str(exc)
+                print(
+                    f"WARNING: Display re-enable failed: {message}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            except subprocess.TimeoutExpired:
+                print(
+                    "WARNING: Display re-enable timed out.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            except OSError as exc:
+                print(
+                    f"WARNING: Display re-enable failed: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+
         try:
             subprocess.run(
                 command,
