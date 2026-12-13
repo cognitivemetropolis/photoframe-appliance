@@ -6,6 +6,58 @@ the `timpatrick` account, all logging to journald. Nothing is installed under
 virtualenv in that same directory, so an imaged SD card has one copy and no stale
 duplicate. See SPEC D13 for why it is built this way.
 
+## Network: the frame is its own access point
+
+The frame does **not** join a home network. It broadcasts its own SSID and serves
+everyone from there, because that is the only way an anonymous guest can reach it
+without joining someone else's wifi, and because this board has a single radio — it
+cannot be both a client and an access point at once.
+
+| | |
+|---|---|
+| SSID | `PhotoFrame`, WPA2, 2.4 GHz (`band bg`) |
+| Frame address | `192.168.50.1` (NetworkManager profile `photoframe-ap`, IPv4 `shared`) |
+| Guests | DHCP from the frame, `192.168.50.x` |
+| DNS | catch-all — any name resolves to `192.168.50.1` (`/etc/NetworkManager/dnsmasq-shared.d/10-photoframe-catchall.conf`) |
+| Admin | join the AP, then SSH to `192.168.50.1` — the frame is not reachable from the home LAN at all |
+
+The AP password lives in the NetworkManager profile on the frame and is (in a later
+step) shown on the frame as a QR code after a deliberate hand-hold on the sensor. It
+is deliberately not in this repository.
+
+Consequences to state plainly: no internet and no NTP on the frame, so the clock free
+runs between boots (systemd keeps an approximate clock; this board has no RTC). A
+DS3231 at I2C `0x68` would fix that and does not conflict with the sensor at `0x5A`.
+The uploader listens on **8080**, so guests need `http://192.168.50.1:8080` until the
+app also answers on port 80 — do that before this is handed to anyone.
+
+### Switching modes, and the safety net
+
+The switch was done by hand once, with a rollback armed first:
+
+```bash
+# on the frame, before switching
+sudo systemd-run --on-active=900 --unit=photo-net-rollback /usr/local/sbin/photo-net-rollback.sh
+sudo nmcli con up photoframe-ap
+```
+
+`/usr/local/sbin/photo-net-rollback.sh` brings the AP down, reconnects the old LAN
+profile and restarts the three units. Disarm a successful switch with
+`sudo systemctl stop photo-net-rollback.timer`. The old profile
+`netplan-wlan0-TP-Link_FC24_5G` is kept on the frame with autoconnect off, so a
+revert is one `nmcli con up` away if it is ever needed.
+
+Three things that cost time during the first switch:
+
+- **`nmcli device wifi connect` fails with "No network with SSID found"** even when the
+  network is right there — it depends on a cached scan. Create the profile by name and
+  bring it up: `nmcli con add type wifi con-name <n> ssid PhotoFrame`, then `nmcli con up <n>`.
+- **SSH to the new address hangs on the host-key prompt** if `StrictHostKeyChecking` is
+  not `accept-new`, because the askpass helper answers the password prompt, not that one.
+- **Non-interactive SSH cannot change wifi on the admin host** (polkit wants an active
+  session); that step needs a real terminal on that machine.
+
+
 | Unit | What it does | Starts at | Restart |
 |---|---|---|---|
 | `photo-drop.service` | uploader on `0.0.0.0:8080` | multi-user | always, 5 s |
