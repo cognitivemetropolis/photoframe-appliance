@@ -31,6 +31,28 @@ DS3231 at I2C `0x68` would fix that and does not conflict with the sensor at `0x
 The uploader listens on **80** so guests only ever type `http://192.168.50.1`; the
 unit grants `CAP_NET_BIND_SERVICE` because the service runs unprivileged.
 
+### Showing the QR code
+
+A guest gets the password from the frame itself: hold a hand ~3 inches from the sensor
+for about 40 seconds and the kiosk paints a QR code for 60 seconds.
+
+- The monitor fires when **`|presence_value| ≥ 2000` for 30 s**. Measured basis: a hand
+  at 3 inches reads ~22,000 LSB, steady within ±400; an empty room reads ±30, a person
+  at 10 ft ~50, and a walker only spikes (~5,400) without sustaining.
+- The rise (~1.5 s) and decay (~4 s) do not count toward the 30 s, so a real hold is
+  ~40 seconds. A measured 35-second hold accumulated only 24.4 s above the threshold.
+- The QR is a `WIFI:T:WPA;S:PhotoFrame;P:…;;` URI built by the kiosk from
+  `/etc/photo-frame/ap.psk` (root:timpatrick, 0640), which `deploy/install.sh` writes
+  from the NetworkManager profile. If that file is missing the kiosk shows the text
+  and the address only — it never shows a code it cannot honour.
+- Under the code: "Join PhotoFrame" / "then open any web page - it lands here" /
+  "no internet on this network is normal" / `192.168.50.1`.
+- `qrcode` is vendored as a wheel in `deploy/wheels/` and installed offline by
+  `deploy/install.sh`, because the frame has no internet and cannot fetch packages.
+
+The gesture is independent of the sensitivity level and of display control: it works
+with `sensitivity` set to `off`, and it never sleeps or wakes the panel itself.
+
 ### Switching modes, and the safety net
 
 The switch was done by hand once, with a rollback armed first:

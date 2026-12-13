@@ -86,6 +86,17 @@ copies kept, and the services started again on the code that is now on disk.
 
 ## Using it
 
+### Getting a guest onto the frame
+
+The frame is its own wifi network, so a visitor needs the password before the page.
+**Hold a hand about 3 inches in front of the sensor for roughly 40 seconds** and the
+screen shows a QR code for 60 seconds: scanning it joins `PhotoFrame`, and then any
+web address they type lands on the uploader. The 30-second timer only counts time above
+the detection threshold, and the rise and decay do not count, which is why the hand has
+to stay a little longer than the number suggests. There is no internet on that network
+and the screen says so, because that is normal and not a fault. If the QR cannot be
+scanned, the address `192.168.50.1` is printed underneath it.
+
 Open `http://192.168.50.1` on a phone joined to the `PhotoFrame` network. Three sections:
 **Upload** (multi-select, one request per photo, real progress), **Photos**
 (newest first, delete with confirmation), **Layout** (grid presets with the tile
