@@ -3,6 +3,7 @@ set -eu
 
 # An imaged card is provisioned once, then re-provisioned after every base-image
 # security update. Keep every OS step safe to repeat so recovery stays boring.
+# Override the time zone when running, for example: sudo PHOTO_TIMEZONE=America/Chicago ./system/provision-os.sh
 
 if [ "$(id -u)" -ne 0 ]; then
     printf '%s\n' 'provision-os: run this script as root (for example, with sudo).' >&2
@@ -13,6 +14,7 @@ SCRIPT_DIR=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
 REPO_DIR=$(CDPATH= cd -P "$SCRIPT_DIR/.." && pwd)
 APPLIANCE_USER=timpatrick
 VENV_DIR=$REPO_DIR/.venv
+PHOTO_TIMEZONE=${PHOTO_TIMEZONE:-America/Denver}
 
 fail()
 {
@@ -28,6 +30,16 @@ sensor_answers()
         *) return 1 ;;
     esac
 }
+
+# Time zone
+printf '\n%s\n' '== Time zone =='
+current_timezone=$(timedatectl show -p Timezone --value) || fail 'could not read the current time zone with timedatectl.'
+if [ "$current_timezone" = "$PHOTO_TIMEZONE" ]; then
+    printf 'Time zone is already correct: %s.\n' "$current_timezone"
+else
+    printf 'Changing time zone from %s to %s.\n' "$current_timezone" "$PHOTO_TIMEZONE"
+    timedatectl set-timezone "$PHOTO_TIMEZONE" || fail "could not set time zone to $PHOTO_TIMEZONE."
+fi
 
 # Stage 1: packages
 # Install packages by name so apt failures identify the item that needs attention.

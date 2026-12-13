@@ -27,6 +27,13 @@ One file, `/etc/default/photo-frame`, sourced by all three units:
 The account is not a variable: systemd does not expand `EnvironmentFile` values
 in `User=`. Changing the account means editing all three unit files.
 
+The time zone is not in that file either — it belongs to the OS and is set by
+`system/provision-os.sh` from `PHOTO_TIMEZONE`, defaulting to `America/Denver`. A
+freshly imaged card otherwise comes up in whatever zone the base image used (this one
+arrived as `America/New_York`), which puts the journal two hours out of step with the
+owner's clock and makes correlating a wake with a real event impossible. Set it once
+per site: `sudo PHOTO_TIMEZONE=America/Chicago ./system/provision-os.sh`.
+
 Sources live in `deploy/` and are installed by `deploy/install.sh`:
 
 | Source | Installed as |
