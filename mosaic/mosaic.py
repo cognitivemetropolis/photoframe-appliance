@@ -1,4 +1,5 @@
 import argparse
+from io import BytesIO
 import json
 import math
 import os
@@ -35,6 +36,38 @@ BACKGROUND_NAMES = set(BACKGROUND_COLORS)
 LAYOUT_FILENAME = ".frame-layout.json"
 DISPLAY_FILENAME = ".frame-display.json"
 DISPLAY_CODE_FILENAME = "display-code.json"
+NETWORK_QR_FILENAME = "network-qr.json"
+AP_SSID = "PhotoFrame"
+AP_PSK_PATH = Path("/etc/photo-frame/ap.psk")
+AP_ADDRESS = "192.168.50.1"
+
+
+def build_wifi_qr_payload(ssid, psk) -> str:
+    """Build an escaped WPA Wi-Fi URI payload."""
+    def escape(value):
+        value = str(value)
+        for character in ("\\", ";", ",", ":", '"'):
+            value = value.replace(character, "\\" + character)
+        return value
+
+    return f"WIFI:T:WPA;S:{escape(ssid)};P:{escape(psk)};;"
+
+
+def is_qr_current(expires_at_iso, now) -> bool:
+    """Return whether a network QR expiry timestamp is still in the future."""
+    if not isinstance(expires_at_iso, str) or not expires_at_iso:
+        return False
+    try:
+        expires_at = datetime.fromisoformat(expires_at_iso.replace("Z", "+00:00"))
+        if not isinstance(now, datetime):
+            return False
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        return expires_at > now
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 
 def parse_grid_string(value):
@@ -295,6 +328,12 @@ class MosaicApp(QWidget):
             Path.home() / ".cache" / "photo-frame" / DISPLAY_CODE_FILENAME
         )
         self.display_code_warning_printed = False
+        self.network_qr_path = (
+            Path.home() / ".cache" / "photo-frame" / NETWORK_QR_FILENAME
+        )
+        self.network_qr_warning_printed = False
+        self.network_qr_payload = None
+        self.network_qr_pixmap = QPixmap()
         self.layout_state = read_layout(self.image_dir)
         self.apply_layout(self.layout_state)
         self.apply_behavior_settings(self.layout_state)
@@ -331,6 +370,11 @@ class MosaicApp(QWidget):
         self.update_display_code()
         self.display_code_timer.start(1000)
 
+        self.network_qr_timer = QTimer(self)
+        self.network_qr_timer.timeout.connect(self.update_network_qr)
+        self.update_network_qr()
+        self.network_qr_timer.start(1000)
+
         write_display_info(
             self.image_dir,
             self.display_size.width(),
@@ -358,6 +402,25 @@ class MosaicApp(QWidget):
             0, 0, self.display_size.width(), self.display_size.height()
         )
         self.display_code_overlay.hide()
+
+        self.network_qr_overlay = QWidget(self)
+        self.network_qr_overlay.setStyleSheet(
+            "background-color: white; color: black;"
+        )
+        network_qr_layout = QVBoxLayout(self.network_qr_overlay)
+        network_qr_layout.setContentsMargins(24, 20, 24, 20)
+        network_qr_layout.setSpacing(12)
+        self.network_qr_image = QLabel(self.network_qr_overlay)
+        self.network_qr_image.setAlignment(Qt.AlignCenter)
+        self.network_qr_text = QLabel(self.network_qr_overlay)
+        self.network_qr_text.setAlignment(Qt.AlignCenter)
+        self.network_qr_text.setWordWrap(True)
+        network_qr_layout.addWidget(self.network_qr_image, 1)
+        network_qr_layout.addWidget(self.network_qr_text)
+        self.network_qr_overlay.setGeometry(
+            0, 0, self.display_size.width(), self.display_size.height()
+        )
+        self.network_qr_overlay.hide()
 
         if self.kiosk:
             self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
@@ -504,9 +567,121 @@ class MosaicApp(QWidget):
             f"<div style='font-size:{caption_size}px'>"
             "Enter this code on your phone</div></div>"
         )
+        self.network_qr_overlay.hide()
         self.display_code_overlay.setGeometry(self.rect())
         self.display_code_overlay.show()
         self.display_code_overlay.raise_()
+
+    def update_network_qr(self):
+        """Show a Wi-Fi QR while its request file remains current."""
+        try:
+            with self.network_qr_path.open(encoding="utf-8") as request_file:
+                data = json.load(request_file)
+        except FileNotFoundError:
+            self.network_qr_overlay.hide()
+            self.network_qr_warning_printed = False
+            return
+        except Exception as error:
+            self.hide_invalid_network_qr(error)
+            return
+
+        expires_at = data.get("expires_at") if isinstance(data, dict) else None
+        if not is_qr_current(expires_at, datetime.now(timezone.utc)):
+            self.network_qr_overlay.hide()
+            self.network_qr_warning_printed = False
+            return
+
+        # The uploader code is the higher-priority overlay if both requests
+        # happen to be active at the same time.
+        if not self.display_code_overlay.isHidden():
+            self.network_qr_overlay.hide()
+            return
+
+        try:
+            psk = AP_PSK_PATH.read_text(encoding="utf-8").strip()
+            if not psk:
+                raise ValueError("password file is empty")
+        except Exception as error:
+            self.show_network_qr_text(
+                include_qr=False,
+                extra_line="ask the owner for the wifi password",
+            )
+            self.warn_network_qr_once(error)
+            return
+
+        payload = build_wifi_qr_payload(AP_SSID, psk)
+        if payload != self.network_qr_payload:
+            try:
+                self.network_qr_pixmap = self.make_wifi_qr_pixmap(payload)
+                self.network_qr_payload = payload
+            except Exception as error:
+                self.show_network_qr_text(include_qr=False)
+                self.warn_network_qr_once(error)
+                return
+
+        self.network_qr_warning_printed = False
+        self.show_network_qr_text(
+            include_qr=True,
+            pixmap=self.network_qr_pixmap,
+        )
+
+    @staticmethod
+    def make_wifi_qr_pixmap(payload):
+        """Generate a Qt pixmap from qrcode's Pillow image factory."""
+        import qrcode
+        from qrcode.image.pil import PilImage
+
+        image = qrcode.make(payload, image_factory=PilImage)
+        image_buffer = BytesIO()
+        image.save(image_buffer, format="PNG")
+        qt_image = QImage()
+        if not qt_image.loadFromData(image_buffer.getvalue(), "PNG"):
+            raise ValueError("could not load generated QR image")
+        return QPixmap.fromImage(qt_image)
+
+    def show_network_qr_text(self, include_qr, pixmap=None, extra_line=None):
+        lines = [
+            "Join PhotoFrame",
+            "then open any web page - it lands here",
+            "no internet on this network is normal",
+            AP_ADDRESS,
+        ]
+        if extra_line:
+            lines.append(extra_line)
+
+        if include_qr and pixmap is not None and not pixmap.isNull():
+            target_size = min(
+                int(self.width() * 0.52),
+                int(self.height() * 0.58),
+            )
+            self.network_qr_image.setPixmap(
+                pixmap.scaled(
+                    target_size,
+                    target_size,
+                    Qt.KeepAspectRatio,
+                    Qt.SmoothTransformation,
+                )
+            )
+            self.network_qr_image.show()
+        else:
+            self.network_qr_image.clear()
+            self.network_qr_image.hide()
+
+        font_size = max(18, self.height() // 30)
+        self.network_qr_text.setStyleSheet(f"font-size: {font_size}px;")
+        self.network_qr_text.setText("\n".join(lines))
+        self.network_qr_overlay.setGeometry(self.rect())
+        self.network_qr_overlay.show()
+        self.network_qr_overlay.raise_()
+
+    def warn_network_qr_once(self, error):
+        if not self.network_qr_warning_printed:
+            print(f"WARNING: Could not show Wi-Fi QR: {error}")
+            self.network_qr_warning_printed = True
+
+    def hide_invalid_network_qr(self, error):
+        self.network_qr_overlay.hide()
+        self.warn_network_qr_once(error)
 
     def hide_invalid_display_code(self, error):
         self.display_code_overlay.hide()
@@ -517,6 +692,8 @@ class MosaicApp(QWidget):
     def resizeEvent(self, event):
         if hasattr(self, "display_code_overlay"):
             self.display_code_overlay.setGeometry(self.rect())
+        if hasattr(self, "network_qr_overlay"):
+            self.network_qr_overlay.setGeometry(self.rect())
         super().resizeEvent(event)
 
     def apply_layout(self, layout):

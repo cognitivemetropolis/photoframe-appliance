@@ -10,6 +10,7 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 SCRIPT_DIR=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
+REPO_DIR=/home/timpatrick/PhotoFrame
 
 fail()
 {
@@ -52,12 +53,53 @@ done
 
 [ -x /home/timpatrick/PhotoFrame/.venv/bin/python ] || fail '/home/timpatrick/PhotoFrame/.venv/bin/python is missing or not executable; create the virtualenv in the repository first.'
 
+if "$REPO_DIR/.venv/bin/python" -c 'import qrcode' >/dev/null 2>&1; then
+    printf '%s\n' 'install: qrcode is already present.'
+else
+    qrcode_wheel=$SCRIPT_DIR/wheels/qrcode-8.2-py3-none-any.whl
+    [ -f "$qrcode_wheel" ] || fail "qrcode is missing from the virtualenv and the offline wheel is missing: $qrcode_wheel"
+    "$REPO_DIR/.venv/bin/pip" install --no-index --no-deps "$qrcode_wheel" || fail 'could not install qrcode from the offline wheel'
+    printf '%s\n' 'install: installed qrcode from the offline wheel.'
+fi
+
 install_file "$SCRIPT_DIR/photo-frame.default" /etc/default/photo-frame
 install_file "$SCRIPT_DIR/99-photo-frame.conf" /etc/systemd/journald.conf.d/99-photo-frame.conf
 install_file "$SCRIPT_DIR/photo-drop.service" /etc/systemd/system/photo-drop.service
 install_file "$SCRIPT_DIR/photo-mosaic.service" /etc/systemd/system/photo-mosaic.service
 install_file "$SCRIPT_DIR/photo-pir.service" /etc/systemd/system/photo-pir.service
 install_file "$SCRIPT_DIR/50-photo-frame.rules" /etc/polkit-1/rules.d/50-photo-frame.rules
+
+if ! ap_psk=$(nmcli --show-secrets -g 802-11-wireless-security.psk connection show photoframe-ap 2>/dev/null) || [ -z "$ap_psk" ]; then
+    printf '%s\n' 'install: NetworkManager profile photoframe-ap has no password; QR will show text only (kiosk degrades).' >&2
+else
+    ap_psk_file=/etc/photo-frame/ap.psk
+    mkdir -p /etc/photo-frame || fail 'could not create directory: /etc/photo-frame'
+    if [ -f "$ap_psk_file" ] && existing_ap_psk=$(cat "$ap_psk_file") && [ "$existing_ap_psk" = "$ap_psk" ]; then
+        chown root:timpatrick "$ap_psk_file" || fail 'could not set owner on /etc/photo-frame/ap.psk'
+        chmod 0640 "$ap_psk_file" || fail 'could not set permissions on /etc/photo-frame/ap.psk'
+        printf '%s\n' 'install: access-point password is already current.'
+    else
+        ap_psk_tmp=$(mktemp /etc/photo-frame/ap.psk.XXXXXX) || fail 'could not create temporary access-point password file'
+        if ! printf '%s\n' "$ap_psk" > "$ap_psk_tmp"; then
+            rm -f "$ap_psk_tmp"
+            fail 'could not write /etc/photo-frame/ap.psk'
+        fi
+        if ! chown root:timpatrick "$ap_psk_tmp"; then
+            rm -f "$ap_psk_tmp"
+            fail 'could not set owner on /etc/photo-frame/ap.psk'
+        fi
+        if ! chmod 0640 "$ap_psk_tmp"; then
+            rm -f "$ap_psk_tmp"
+            fail 'could not set permissions on /etc/photo-frame/ap.psk'
+        fi
+        if ! mv -f "$ap_psk_tmp" "$ap_psk_file"; then
+            rm -f "$ap_psk_tmp"
+            fail 'could not install /etc/photo-frame/ap.psk'
+        fi
+        printf '%s\n' 'install: installed access-point password for the QR code.'
+    fi
+fi
+
 if systemctl restart polkit; then
     printf '%s\n' 'Restarted polkit.'
 else

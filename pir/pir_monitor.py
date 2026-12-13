@@ -14,9 +14,10 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -30,6 +31,18 @@ SENSITIVITY_LEVELS = {
 }
 SENSITIVITY_ALIASES = {"wide": "high", "wide_high": "maximum"}
 SENSITIVITY_CHOICES = tuple(SENSITIVITY_LEVELS) + tuple(SENSITIVITY_ALIASES)
+
+# A hand at ~3 inches measured about 22,000 LSB (steady within ±400), while
+# room noise/person-at-10-ft were ±30/~50 and a walker only spiked to ~5,400.
+GESTURE_THRESHOLD = 2000  # LSB on |presence_value|, above ambient and brief spikes
+# A real 35-second hand hold stayed above 2,000 for 24.4 seconds continuously:
+# the rise and the decay do not count, so the required hold is longer than this
+# number by roughly ten seconds. Tim's instruction is that the gesture is a
+# deliberate 30 seconds, so a working hold is about 40 seconds of hand on sensor.
+GESTURE_HOLD_S = 30.0
+GESTURE_COOLDOWN_S = 60.0
+NETWORK_QR_FILENAME = "network-qr.json"
+NETWORK_QR_DISPLAY_S = 60.0
 
 PRESENCE_THS = 0x20
 MOTION_THS = 0x22
@@ -227,6 +240,61 @@ def valid_sleep_delay(value: object) -> Optional[float]:
     if not math.isfinite(delay) or not 0 <= delay <= 3600:
         return None
     return delay
+
+
+class GestureHold:
+    """Detect one continuous above-threshold hold using caller-supplied time."""
+
+    def __init__(self, threshold: float, hold_s: float, cooldown_s: float) -> None:
+        self.threshold = abs(float(threshold))
+        self.hold_s = max(0.0, float(hold_s))
+        self.cooldown_s = max(0.0, float(cooldown_s))
+        self._above_since: Optional[float] = None
+        self._armed = True
+        self._cooldown_until = float("-inf")
+
+    def update(self, value: float, now: float) -> bool:
+        """Return True once per held gesture; ``now`` is monotonic test time."""
+        if abs(value) < self.threshold:
+            self._above_since = None
+            self._armed = True
+            return False
+
+        if not self._armed:
+            return False
+        if self._above_since is None:
+            self._above_since = now
+        if now < self._cooldown_until:
+            return False
+        if now - self._above_since < self.hold_s:
+            return False
+
+        self._armed = False
+        self._cooldown_until = now + self.cooldown_s
+        return True
+
+
+def write_network_qr_request() -> None:
+    """Atomically publish a short-lived request for the network QR display."""
+    directory = Path.home() / ".cache" / "photo-frame"
+    directory.mkdir(parents=True, exist_ok=True)
+    requested_at = utc_now()
+    record = {
+        "requested_at": requested_at.isoformat(),
+        "expires_at": (
+            requested_at + timedelta(seconds=NETWORK_QR_DISPLAY_S)
+        ).isoformat(),
+    }
+    fd, temporary_name = tempfile.mkstemp(prefix=".network-qr-", dir=directory)
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(record, handle, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, directory / NETWORK_QR_FILENAME)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 @dataclass(frozen=True)
@@ -839,6 +907,9 @@ def run_sths34pf80(args: argparse.Namespace) -> int:
     stopped = False
     last_state: Optional[bool] = None
     last_emit = 0.0
+    gesture_hold = GestureHold(
+        GESTURE_THRESHOLD, GESTURE_HOLD_S, GESTURE_COOLDOWN_S
+    )
     source = "STHS34PF80"
     event_kind = "activity" if args.detection == "either" else args.detection
     display = DisplayController(args, enabled=sensitivity != "off")
@@ -936,11 +1007,11 @@ def run_sths34pf80(args: argparse.Namespace) -> int:
                 )
 
             if sensor.data_ready:
+                presence_value = sensor.presence_value
                 if args.diagnostics:
                     ambient = sensor.ambient_temperature
                     object_value = sensor.object_temperature
                     compensated_value = sensor.compensated_object_temperature
-                    presence_value = sensor.presence_value
                     motion_value = sensor.motion_value
                 presence = bool(sensor.presence)
                 motion = bool(sensor.motion)
@@ -964,6 +1035,19 @@ def run_sths34pf80(args: argparse.Namespace) -> int:
                     detected = presence or motion
 
                 now = time.monotonic()
+                if gesture_hold.update(presence_value, now):
+                    try:
+                        write_network_qr_request()
+                    except OSError as exc:
+                        print(
+                            f"Could not write network QR request: {exc}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                    write_event(
+                        Event("gesture_hold", source, utc_now()), args.log_jsonl
+                    )
+
                 if last_state is None:
                     last_state = detected
                     if detected:
