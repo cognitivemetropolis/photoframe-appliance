@@ -86,6 +86,10 @@ copies kept, and the services started again on the code that is now on disk.
 
 ## Using it
 
+**Building another one?** `docs/BUILD-SECOND-UNIT.md` is the ordered procedure — image,
+provision, access point, install, verify — including the step that necessarily drops your
+own network connection. Read it before starting, not after.
+
 ### Getting a guest onto the frame
 
 The frame is its own wifi network, so a visitor needs the password before the page.

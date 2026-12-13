@@ -43,7 +43,7 @@ fi
 
 # Stage 1: packages
 # Install packages by name so apt failures identify the item that needs attention.
-printf '\n%s\n' '== Stage 1/5: packages =='
+printf '\n%s\n' '== Stage 1/6: packages =='
 apt-get update || fail 'apt-get update failed.'
 
 for package in \
@@ -71,7 +71,7 @@ done
 
 # Stage 2: groups
 # Supplementary groups are applied without replacing the account's existing memberships.
-printf '\n%s\n' '== Stage 2/5: groups =='
+printf '\n%s\n' '== Stage 2/6: groups =='
 if ! getent passwd "$APPLIANCE_USER" >/dev/null 2>&1; then
     fail "required user does not exist: $APPLIANCE_USER (this script deliberately does not create users)."
 fi
@@ -92,9 +92,23 @@ for group in i2c gpio video render dialout audio; do
     esac
 done
 
-# Stage 3: i2c
+# Stage 3: SSH
+# The frame is administered through its access point, so SSH must be available on every provisioned unit.
+printf '\n%s\n' '== Stage 3/6: SSH =='
+if [ "$(systemctl is-enabled ssh 2>/dev/null || true)" = 'enabled' ]; then
+    printf '%s\n' 'SSH is already enabled.'
+elif systemctl enable --now ssh; then
+    printf '%s\n' 'SSH was newly enabled and started.'
+elif command -v raspi-config >/dev/null 2>&1; then
+    raspi-config nonint do_ssh 0 || fail 'could not enable SSH with systemctl or raspi-config.'
+    printf '%s\n' 'SSH was newly enabled with raspi-config.'
+else
+    fail 'could not enable and start SSH with systemctl, and raspi-config is unavailable.'
+fi
+
+# Stage 4: i2c
 # The presence monitor is optional at runtime; missing hardware must not block photo uploads.
-printf '\n%s\n' '== Stage 3/5: i2c =='
+printf '\n%s\n' '== Stage 4/6: i2c =='
 I2C_CONFIG=/boot/firmware/config.txt
 i2c_enabled=0
 if [ -f "$I2C_CONFIG" ] && grep -Eq '^[[:space:]]*dtparam=i2c_arm=on([,[:space:]]|$)' "$I2C_CONFIG"; then
@@ -122,9 +136,9 @@ else
     printf '%s\n' 'WARNING: the frame can still upload photos; check I2C wiring and sensor power.' >&2
 fi
 
-# Stage 4: virtualenv
+# Stage 5: virtualenv
 # Keep PyQt5 visible from the OS packages and keep the repo-local environment owned by its service user.
-printf '\n%s\n' '== Stage 4/5: virtualenv =='
+printf '\n%s\n' '== Stage 5/6: virtualenv =='
 if [ ! -d "$VENV_DIR" ]; then
     /usr/bin/python3 -m venv --system-site-packages "$VENV_DIR" || fail "could not create virtualenv: $VENV_DIR"
 else
@@ -147,8 +161,8 @@ chown -R "$APPLIANCE_USER:$APPLIANCE_USER" "$VENV_DIR" || fail "could not restor
 # Deliberate boundaries: this OS layer does not touch ~/Pictures, create users,
 # change the hostname, or install anything under /opt. deploy/install.sh owns the
 # systemd handover and its documented application-directory setup.
-# Stage 5: handover to the existing systemd installer
-printf '\n%s\n' '== Stage 5/5: systemd handover =='
+# Stage 6: handover to the existing systemd installer
+printf '\n%s\n' '== Stage 6/6: systemd handover =='
 cd "$REPO_DIR" || fail "could not enter repository: $REPO_DIR"
 if sudo ./deploy/install.sh; then
     installer_status=0
@@ -169,14 +183,33 @@ for unit in photo-drop photo-mosaic photo-pir; do
     printf '  %s: %s\n' "$unit" "$unit_status"
 done
 
+# The uploader now listens on port 80; guests do not specify a port when uploading.
 if command -v ss >/dev/null 2>&1; then
-    if ss -ltn 2>/dev/null | grep -Eq '[:.]8080[[:space:]]'; then
-        printf '%s\n' '  :8080 listening: yes'
+    if ss -ltn 2>/dev/null | grep -Eq '[:.]80[[:space:]]'; then
+        printf '%s\n' '  :80 listening: yes'
     else
-        printf '%s\n' '  :8080 listening: no'
+        printf '%s\n' '  :80 listening: no'
     fi
 else
-    printf '%s\n' '  :8080 listening: unavailable (ss is not installed)'
+    printf '%s\n' '  :80 listening: unavailable (ss is not installed)'
+fi
+
+# Report AP status without blocking provisioning when the profile has not been activated yet.
+active_ap_device=
+if active_ap_connections=$(nmcli -t -f NAME,DEVICE,STATE connection show --active 2>/dev/null); then
+    while IFS=: read -r active_ap_name active_ap_connection_device active_ap_state; do
+        if [ "$active_ap_name" = 'photoframe-ap' ]; then
+            active_ap_device=$active_ap_connection_device
+            break
+        fi
+    done <<EOF
+$active_ap_connections
+EOF
+fi
+if [ -n "$active_ap_device" ]; then
+    printf '  wifi access point: active on %s\n' "$active_ap_device"
+else
+    printf '%s\n' '  wifi access point: not active (run system/setup-access-point.sh)'
 fi
 
 if sensor_answers; then
