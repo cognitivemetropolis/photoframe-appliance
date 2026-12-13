@@ -94,9 +94,11 @@ layout updates the frame within one five-second scan — no restart.
 
 Below the layout fields, **Motion and display** sets the sleep delay (0 = never
 sleep), how many tiles change at each interval, the interval between changes, and
-the presence sensor's **sensitivity** — `off`, `normal`, `wide` or `wide maximum`.
-All four are written to the same settings file and picked up live by the kiosk and
-the presence monitor; nothing needs a restart.
+the presence sensor's **sensitivity** — `off`, `normal`, `high` or `maximum`. These
+set the sensor's detection thresholds and whether both directions of movement count;
+`high` is the everyday setting and `maximum` trades false wakes for range. All four
+are written to the same settings file and picked up live by the kiosk and the
+presence monitor; nothing needs a restart.
 
 At the bottom, **Power** offers *Shut down* and *Restart*. Both — and photo
 deletion — require a **four-digit code shown on the frame**: the page asks for it,

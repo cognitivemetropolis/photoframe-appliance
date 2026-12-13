@@ -72,6 +72,77 @@ def _read_embedded_function(sensor: object, address: int, length: int) -> bytes:
         sensor._safe_set_odr(0, current_odr)
 
 
+def _read_embedded_register(sensor: object, address: int) -> Optional[int]:
+    """Read one embedded function register with the AN5867 read sequence."""
+    previous_data_rate = None
+    have_previous_data_rate = False
+    failed = False
+    result = None
+
+    try:
+        previous_data_rate = sensor.data_rate
+        have_previous_data_rate = True
+        sensor.data_rate = 0
+
+        with sensor.i2c_device as i2c:
+            try:
+                ctrl2 = bytearray(1)
+                i2c.write_then_readinto(bytes([0x21]), ctrl2)
+                i2c.write(bytes([0x21, ctrl2[0] | 0x10]))
+
+                page_rw = bytearray(1)
+                i2c.write_then_readinto(bytes([0x11]), page_rw)
+                i2c.write(bytes([0x11, page_rw[0] | 0x20]))
+
+                i2c.write(bytes([0x08, address]))
+                data = bytearray(1)
+                i2c.write_then_readinto(bytes([0x09]), data)
+                result = data[0]
+            except Exception:
+                failed = True
+            finally:
+                for register, bit in ((0x11, 0x20), (0x21, 0x10)):
+                    try:
+                        value = bytearray(1)
+                        i2c.write_then_readinto(bytes([register]), value)
+                        i2c.write(bytes([register, value[0] & ~bit]))
+                    except Exception:
+                        failed = True
+    except Exception:
+        failed = True
+    finally:
+        if have_previous_data_rate:
+            try:
+                sensor.data_rate = previous_data_rate
+            except Exception:
+                failed = True
+
+    return None if failed else result
+
+
+def _read_sensitivity_registers(sensor: object) -> dict[str, Optional[int]]:
+    """Read the thresholds and algorithm configuration for sensitivity logs."""
+    presence_low = _read_embedded_register(sensor, PRESENCE_THS)
+    presence_high = _read_embedded_register(sensor, PRESENCE_THS + 1)
+    motion_low = _read_embedded_register(sensor, MOTION_THS)
+    motion_high = _read_embedded_register(sensor, MOTION_THS + 1)
+    algo_config = _read_embedded_register(sensor, ALGO_CONFIG)
+
+    return {
+        "algo_config": algo_config,
+        "presence_ths": (
+            presence_low | (presence_high << 8)
+            if presence_low is not None and presence_high is not None
+            else None
+        ),
+        "motion_ths": (
+            motion_low | (motion_high << 8)
+            if motion_low is not None and motion_high is not None
+            else None
+        ),
+    }
+
+
 def apply_sensitivity(sensor: object, level: str) -> dict[str, object]:
     """Apply one sensitivity level and return embedded-register readbacks."""
     presence_threshold, motion_threshold, use_absolute = SENSITIVITY_LEVELS[level]
@@ -96,39 +167,12 @@ def apply_sensitivity(sensor: object, level: str) -> dict[str, object]:
     else:
         config_after = config_before
 
-    readbacks: dict[str, object] = {"algo_config": config_after}
     if level != "off":
-        # Readbacks are useful diagnostics; the requested values remain in the
-        # log if this driver version cannot read embedded registers.
-        try:
-            readbacks["presence_ths"] = int.from_bytes(
-                _read_embedded_function(sensor, PRESENCE_THS, 2), "little"
-            )
-            readbacks["motion_ths"] = int.from_bytes(
-                _read_embedded_function(sensor, MOTION_THS, 2), "little"
-            )
-            readbacks["algo_config"] = _read_embedded_function(
-                sensor, ALGO_CONFIG, 1
-            )[0]
-        except (AttributeError, NotImplementedError):
-            readbacks.pop("presence_ths", None)
-            readbacks.pop("motion_ths", None)
-
+        readbacks = _read_sensitivity_registers(sensor)
         # Keep this last: AN5867's algorithm reinitialization follows the writes.
         sensor._algorithm_reset()
     else:
-        try:
-            readbacks["presence_ths"] = int.from_bytes(
-                _read_embedded_function(sensor, PRESENCE_THS, 2), "little"
-            )
-            readbacks["motion_ths"] = int.from_bytes(
-                _read_embedded_function(sensor, MOTION_THS, 2), "little"
-            )
-            readbacks["algo_config"] = _read_embedded_function(
-                sensor, ALGO_CONFIG, 1
-            )[0]
-        except (AttributeError, NotImplementedError):
-            pass
+        readbacks = _read_sensitivity_registers(sensor)
 
     return readbacks
 
@@ -140,19 +184,26 @@ def sensitivity_log_line(
     presence_threshold, motion_threshold, use_absolute = SENSITIVITY_LEVELS[level]
     if level == "off":
         presence_text = motion_text = "unchanged"
-        abs_text = "on" if int(readbacks["algo_config"]) & SEL_ABS else "off"
+        algo_config = readbacks.get("algo_config")
+        if algo_config is None:
+            abs_text = "unknown"
+        else:
+            abs_text = "on" if algo_config & SEL_ABS else "off"
     else:
         presence_text = str(presence_threshold)
         motion_text = str(motion_threshold)
         abs_text = "on" if use_absolute else "off"
 
-    values = ",".join(
-        f"{name}=0x{value:04X}"
-        if name.endswith("_ths")
-        else f"{name}=0x{value:02X}"
-        for name, value in readbacks.items()
-    )
-    register_text = f" readback=[{values}]" if values else ""
+    if any(value is None for value in readbacks.values()):
+        register_text = " readback=unavailable"
+    else:
+        values = ",".join(
+            f"{name}=0x{value:04X}"
+            if name.endswith("_ths")
+            else f"{name}=0x{value:02X}"
+            for name, value in readbacks.items()
+        )
+        register_text = f" readback=[{values}]"
     return (
         f"{prefix}: level={level} presence_ths={presence_text} "
         f"motion_ths={motion_text} SEL_ABS={abs_text}{register_text}"

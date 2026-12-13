@@ -117,6 +117,31 @@ it. *Rule:* waking from sleep is two steps — re-enable the output with
 when a screen is dark, check `wlr-randr` for `Enabled: no` and a `NOOP` output before
 suspecting the sensor.
 
+**The register named "sensitivity" is not the sensitivity control.** Raising the
+level made detection *worse*, which was the first honest clue. On the STHS34PF80:
+"SENS_DATA" is a factory ambient-compensation calibration (±3 on this unit), and
+"wide gain" is a gain *reduction* by 8 that also makes the embedded presence and
+motion algorithms unavailable. Both had been written by the earlier code, so the
+frame was 8× deafer with its detection algorithm switched off. The real knob is
+`PRESENCE_THS`/`MOTION_THS` (default 200 LSB) plus `SEL_ABS`, and changing them needs
+the AN5867 sequence: power-down → write the embedded register → reset the algorithms
+→ back to continuous. *Rule:* before tuning a sensor, read its register map and find
+which register the algorithm actually compares against; a register whose name matches
+your goal can mean the opposite. Then measure: empty room, still person, walking
+person, in raw counts.
+
+**Half the signal is on the negative side.** A walking person at 10 ft produced
+`TPRESENCE` swings from −2582 to +5393. The presence algorithm compares
+`TPRESENCE > THRESHOLD`, so without `SEL_ABS` every negative swing is invisible.
+*Rule:* for a signal that oscillates around zero, set the absolute-value mode, or you
+are detecting only half the motion.
+
+**A flag that is read and not used is worse than a flag that is absent.** The monitor
+read both `sensor.presence` and `sensor.motion` every sample, but the unit passed
+`--detection presence`, so motion — the responsive one for a walking person — was
+discarded. *Rule:* when a sensor offers several detection flags, check which one the
+deployed argument actually selects, not just whether the code reads it.
+
 ## Deployment
 
 **A deploy is a push, not a pull.** The frame's `~/PhotoFrame` is a copy, not a git

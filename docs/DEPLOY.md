@@ -50,13 +50,32 @@ uploader (it owns the file, SPEC D9/D14). Every process reads it; nothing restar
 | `sleep_delay_s` | 0–3600 | seconds without presence before the screen sleeps; 0 never sleeps |
 | `change_interval_s` | 5–600 | seconds between tile changes |
 | `change_count` | 1–64 | tiles changed at each interval (clamped to the live tile count) |
-| `sensitivity` | off / normal / wide / wide_high | presence sensor gain and compensation |
+| `sensitivity` | off / normal / high / maximum | presence sensor thresholds and direction handling |
 
 Change them from the phone page, not by editing the file: the uploader validates
-ranges and writes atomically. `sensitivity` maps to the sensor registers as
-`normal` = default gain, offset 0; `wide` = wide gain, offset 0; `wide_high` = wide
-gain, offset 16 (a starting value to be measured on the hardware); `off` leaves the
-sensor alone and never touches the display.
+ranges and writes atomically. The levels set the sensor's **thresholds**, not its
+gain — measured on this part: an empty room sits at ±30 LSB, a still person at 10 ft
+peaks around 50, and a walking person at 10 ft peaks over 5000 with swings either
+side of zero:
+
+| Level | `PRESENCE_THS` / `MOTION_THS` | `SEL_ABS` | Effect |
+|---|---|---|---|
+| `normal` | 200 (hardware default) | off | only large positive swings wake it |
+| `high` | 120 | on | both directions count; wakes on a walker at distance |
+| `maximum` | 80 | on | most sensitive; nearer the noise floor, more false wakes |
+| `off` | — | — | no display control at all |
+
+Two registers are deliberately never written. `GAIN` in `CTRL0` is left at default:
+"wide mode" is a gain **reduction by 8** for this part, and the embedded presence and
+motion algorithms are unavailable in that mode, so enabling it silences detection.
+`SENS_DATA` holds the factory ambient-compensation calibration (measured −3 on this
+unit) and writing it breaks that calibration. Both were written by an earlier version
+of this code and both made detection worse.
+
+The presence monitor runs with `--detection either`, so a walking person is caught by
+whichever flag responds first — motion in practice, presence for someone sitting
+still. `presence` alone was previously selected in the unit, which is why motion was
+read and ignored.
 
 The panel is slept with `wlopm` (DPMS) and woken in two steps: `wlr-randr --on` to
 restore an output the compositor disabled when the monitor dropped its link, then
