@@ -252,18 +252,24 @@ class GestureHold:
         self._above_since: Optional[float] = None
         self._armed = True
         self._cooldown_until = float("-inf")
+        self.peak: int | float = 0
+        self.samples = 0
 
     def update(self, value: float, now: float) -> bool:
         """Return True once per held gesture; ``now`` is monotonic test time."""
         if abs(value) < self.threshold:
             self._above_since = None
             self._armed = True
+            self.peak = 0
+            self.samples = 0
             return False
 
         if not self._armed:
             return False
         if self._above_since is None:
             self._above_since = now
+        self.peak = max(self.peak, abs(value))
+        self.samples += 1
         if now < self._cooldown_until:
             return False
         if now - self._above_since < self.hold_s:
@@ -303,6 +309,7 @@ class Event:
     source: str
     timestamp: datetime
     pin: Optional[int] = None
+    detail: Optional[dict[str, str | int]] = None
 
     def as_record(self) -> dict[str, str | int]:
         record: dict[str, str | int] = {
@@ -313,6 +320,8 @@ class Event:
             record["sensor"] = self.source
         else:
             record["pin"] = self.pin
+        if self.detail is not None:
+            record.update(self.detail)
         return record
 
 
@@ -322,7 +331,12 @@ def utc_now() -> datetime:
 
 def write_event(event: Event, jsonl_path: Optional[Path]) -> None:
     record = event.as_record()
-    print(f"{record['timestamp']} {event.source} {event.state}", flush=True)
+    line = f"{record['timestamp']} {event.source} {event.state}"
+    if event.detail:
+        line += " " + " ".join(
+            f"{key}={value}" for key, value in event.detail.items()
+        )
+    print(line, flush=True)
 
     if jsonl_path is None:
         return
@@ -1045,7 +1059,16 @@ def run_sths34pf80(args: argparse.Namespace) -> int:
                             flush=True,
                         )
                     write_event(
-                        Event("gesture_hold", source, utc_now()), args.log_jsonl
+                        Event(
+                            "gesture_hold",
+                            source,
+                            utc_now(),
+                            detail={
+                                "peak": gesture_hold.peak,
+                                "samples": gesture_hold.samples,
+                            },
+                        ),
+                        args.log_jsonl,
                     )
 
                 if last_state is None:
