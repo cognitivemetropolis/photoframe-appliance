@@ -106,6 +106,9 @@ Then the acceptance test that actually matters, in order:
 ## Things that differ between units, by design
 
 - **Wifi password**: generated per unit unless `PHOTO_AP_PSK` is supplied.
+- **Guest hostname**: `photoframe.lan` unless `PHOTO_AP_HOSTNAME` is supplied. The access point
+  answers every DNS query with itself, so the name only has to be one that cannot exist
+  publicly; `.lan` is not a delegated TLD.
 - **Time zone**: `PHOTO_TIMEZONE`, default `America/Denver`.
 - **Hostname**: whatever the image was given; nothing on the appliance depends on it.
 - **Photo library**: comes up empty. The mosaic handles an empty directory.

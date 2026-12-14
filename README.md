@@ -136,14 +136,22 @@ Each unit generates its own wifi password unless `PHOTO_AP_PSK` is passed to
 
 The frame is its own wifi network, so a visitor needs the password before the page.
 **Hold a hand about 3 inches in front of the sensor for roughly 40 seconds** and the screen
-shows a QR code for 60 seconds: scanning it joins `PhotoFrame`, and then any web address
-they type lands on the uploader. The 30-second timer only counts time above the detection
-threshold, and the rise and decay do not count, which is why the hand has to stay a little
-longer than the number suggests. There is no internet on that network and the screen says
-so, because that is normal and not a fault. If the QR cannot be scanned, the address
-`192.168.50.1` is printed underneath it.
+shows **two QR codes in order**: the left one joins `PhotoFrame`, the right one opens
+`http://photoframe.lan` in the phone's browser. Scan left to right. The 30-second timer only
+counts time above the detection threshold, and the rise and decay do not count, which is why
+the hand has to stay a little longer than the number suggests. There is no internet on that
+network and the screen says so, because that is normal and not a fault. If a code cannot be
+scanned, `192.168.50.1` still works as a fallback address.
 
-Open `http://192.168.50.1` on a phone joined to the `PhotoFrame` network. Three sections:
+**Why the page address is a QR code and not just text:** browsers default to HTTPS, and this
+frame has no TLS, so anything typed by hand risks an `https://` attempt and an error. A
+scanned URL code opens exactly `http://photoframe.lan`, scheme included. The name resolves
+because the access point answers every DNS query with itself; `.lan` is not a public TLD, so
+it can never collide with a real site (unlike a `.com`, where a cached HSTS entry could force
+HTTPS and break the page).
+
+Open `http://photoframe.lan` (or `http://192.168.50.1`) on a phone joined to the
+`PhotoFrame` network. Three sections:
 **Upload** (multi-select, one request per photo, real progress), **Photos** (newest first,
 delete with confirmation), **Layout** (grid presets with the tile size each would produce,
 a custom `ROWSxCOLS` field, gap and background). Saving a layout updates the frame within

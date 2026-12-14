@@ -12,7 +12,7 @@ from pathlib import Path
 
 from PyQt5.QtCore import Qt, QTimer, QSize
 from PyQt5.QtGui import QColor, QCursor, QImage, QImageReader, QPainter, QPixmap
-from PyQt5.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import QApplication, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 
 IMAGE_EXTENSIONS = {
@@ -40,6 +40,9 @@ NETWORK_QR_FILENAME = "network-qr.json"
 AP_SSID = "PhotoFrame"
 AP_PSK_PATH = Path("/etc/photo-frame/ap.psk")
 AP_ADDRESS = "192.168.50.1"
+# Catch-all DNS resolves this name to the frame. .lan is not a public TLD, so it
+# cannot collide with a real site; 192.168.50.1 still works if the name fails.
+AP_GUEST_URL = "http://photoframe.lan"
 
 
 def build_wifi_qr_payload(ssid, psk) -> str:
@@ -334,6 +337,7 @@ class MosaicApp(QWidget):
         self.network_qr_warning_printed = False
         self.network_qr_payload = None
         self.network_qr_pixmap = QPixmap()
+        self.network_url_pixmap = QPixmap()
         self.layout_state = read_layout(self.image_dir)
         self.apply_layout(self.layout_state)
         self.apply_behavior_settings(self.layout_state)
@@ -410,13 +414,48 @@ class MosaicApp(QWidget):
         network_qr_layout = QVBoxLayout(self.network_qr_overlay)
         network_qr_layout.setContentsMargins(24, 20, 24, 20)
         network_qr_layout.setSpacing(12)
-        self.network_qr_image = QLabel(self.network_qr_overlay)
-        self.network_qr_image.setAlignment(Qt.AlignCenter)
+        network_qr_layout.addStretch(1)
+        self.network_qr_title = QLabel("Join PhotoFrame", self.network_qr_overlay)
+        self.network_qr_title.setAlignment(Qt.AlignCenter)
+        network_qr_layout.addWidget(self.network_qr_title)
+
+        self.network_qr_codes = QWidget(self.network_qr_overlay)
+        network_qr_codes_layout = QHBoxLayout(self.network_qr_codes)
+        network_qr_codes_layout.setContentsMargins(0, 0, 0, 0)
+        network_qr_codes_layout.setSpacing(32)
+        network_qr_codes_layout.addStretch(1)
+
+        self.network_wifi_code = QWidget(self.network_qr_codes)
+        wifi_code_layout = QVBoxLayout(self.network_wifi_code)
+        wifi_code_layout.setContentsMargins(0, 0, 0, 0)
+        wifi_code_layout.setSpacing(8)
+        self.network_wifi_label = QLabel(self.network_wifi_code)
+        self.network_wifi_label.setAlignment(Qt.AlignCenter)
+        self.network_wifi_image = QLabel(self.network_wifi_code)
+        self.network_wifi_image.setAlignment(Qt.AlignCenter)
+        wifi_code_layout.addWidget(self.network_wifi_label)
+        wifi_code_layout.addWidget(self.network_wifi_image)
+        network_qr_codes_layout.addWidget(self.network_wifi_code)
+
+        self.network_url_code = QWidget(self.network_qr_codes)
+        url_code_layout = QVBoxLayout(self.network_url_code)
+        url_code_layout.setContentsMargins(0, 0, 0, 0)
+        url_code_layout.setSpacing(8)
+        self.network_url_label = QLabel(self.network_url_code)
+        self.network_url_label.setAlignment(Qt.AlignCenter)
+        self.network_url_image = QLabel(self.network_url_code)
+        self.network_url_image.setAlignment(Qt.AlignCenter)
+        url_code_layout.addWidget(self.network_url_label)
+        url_code_layout.addWidget(self.network_url_image)
+        network_qr_codes_layout.addWidget(self.network_url_code)
+        network_qr_codes_layout.addStretch(1)
+        network_qr_layout.addWidget(self.network_qr_codes)
+
         self.network_qr_text = QLabel(self.network_qr_overlay)
         self.network_qr_text.setAlignment(Qt.AlignCenter)
         self.network_qr_text.setWordWrap(True)
-        network_qr_layout.addWidget(self.network_qr_image, 1)
         network_qr_layout.addWidget(self.network_qr_text)
+        network_qr_layout.addStretch(1)
         self.network_qr_overlay.setGeometry(
             0, 0, self.display_size.width(), self.display_size.height()
         )
@@ -597,6 +636,14 @@ class MosaicApp(QWidget):
             self.network_qr_overlay.hide()
             return
 
+        if self.network_url_pixmap.isNull():
+            try:
+                self.network_url_pixmap = self.make_wifi_qr_pixmap(AP_GUEST_URL)
+            except Exception as error:
+                self.show_network_qr_text(include_qr=False)
+                self.warn_network_qr_once(error)
+                return
+
         try:
             psk = AP_PSK_PATH.read_text(encoding="utf-8").strip()
             if not psk:
@@ -640,21 +687,38 @@ class MosaicApp(QWidget):
         return QPixmap.fromImage(qt_image)
 
     def show_network_qr_text(self, include_qr, pixmap=None, extra_line=None):
-        lines = [
-            "Join PhotoFrame",
-            "then open any web page - it lands here",
-            "no internet on this network is normal",
-            AP_ADDRESS,
-        ]
-        if extra_line:
-            lines.append(extra_line)
+        target_size = max(
+            1,
+            min(400, (self.width() - 96) // 2, int(self.height() * 0.42)),
+        )
+        font_size = max(18, self.height() // 30)
+        label_size = max(20, self.height() // 27)
+        self.network_qr_title.setStyleSheet(
+            f"font-size: {max(32, self.height() // 16)}px; font-weight: bold;"
+        )
+        self.network_wifi_label.setStyleSheet(
+            f"font-size: {label_size}px; font-weight: bold;"
+        )
+        self.network_url_label.setStyleSheet(
+            f"font-size: {label_size}px; font-weight: bold;"
+        )
 
-        if include_qr and pixmap is not None and not pixmap.isNull():
-            target_size = min(
-                int(self.width() * 0.52),
-                int(self.height() * 0.58),
+        self.network_url_label.setText(
+            "2. then open the page" if include_qr else "open the page"
+        )
+        self.network_wifi_label.setText("1. join the wifi")
+        self.network_url_image.setFixedSize(target_size, target_size)
+        self.network_url_image.setPixmap(
+            self.network_url_pixmap.scaled(
+                target_size,
+                target_size,
+                Qt.KeepAspectRatio,
+                Qt.SmoothTransformation,
             )
-            self.network_qr_image.setPixmap(
+        )
+        if include_qr and pixmap is not None and not pixmap.isNull():
+            self.network_wifi_image.setFixedSize(target_size, target_size)
+            self.network_wifi_image.setPixmap(
                 pixmap.scaled(
                     target_size,
                     target_size,
@@ -662,14 +726,21 @@ class MosaicApp(QWidget):
                     Qt.SmoothTransformation,
                 )
             )
-            self.network_qr_image.show()
+            self.network_wifi_code.show()
         else:
-            self.network_qr_image.clear()
-            self.network_qr_image.hide()
+            self.network_wifi_image.clear()
+            self.network_wifi_code.hide()
 
-        font_size = max(18, self.height() // 30)
+        lines = ["no internet on this network is normal"]
+        if extra_line:
+            lines.append(extra_line)
+        lines.append(f"or {AP_ADDRESS}")
         self.network_qr_text.setStyleSheet(f"font-size: {font_size}px;")
-        self.network_qr_text.setText("\n".join(lines))
+        formatted_lines = [lines[0]] + [
+            f"<span style='font-size:{max(14, int(font_size * 0.75))}px'>{line}</span>"
+            for line in lines[1:]
+        ]
+        self.network_qr_text.setText("<br>".join(formatted_lines))
         self.network_qr_overlay.setGeometry(self.rect())
         self.network_qr_overlay.show()
         self.network_qr_overlay.raise_()

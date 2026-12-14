@@ -4,6 +4,8 @@ set -eu
 PHOTO_AP_SSID=${PHOTO_AP_SSID:-PhotoFrame}
 PHOTO_AP_PSK=${PHOTO_AP_PSK:-}
 PHOTO_AP_ADDRESS=${PHOTO_AP_ADDRESS:-192.168.50.1/24}
+# Use a non-public TLD so the guest URL cannot collide with a real site.
+PHOTO_AP_HOSTNAME=${PHOTO_AP_HOSTNAME:-photoframe.lan}
 PROFILE=photoframe-ap
 DNSMASQ_CONFIG_DIR=/etc/NetworkManager/dnsmasq-shared.d
 DNSMASQ_CONFIG=$DNSMASQ_CONFIG_DIR/10-photoframe-catchall.conf
@@ -13,6 +15,21 @@ fail()
     printf 'setup-access-point: %s\n' "$*" >&2
     exit 1
 }
+
+if ! printf '%s\n' "$PHOTO_AP_HOSTNAME" | awk '
+    NR != 1 { exit 1 }
+    length($0) > 253 { exit 1 }
+    {
+        count = split($0, labels, ".")
+        for (i = 1; i <= count; i++) {
+            if (length(labels[i]) < 1 || length(labels[i]) > 63 || labels[i] !~ /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$/) {
+                exit 1
+            }
+        }
+    }
+'; then
+    fail 'PHOTO_AP_HOSTNAME must be a DNS name containing only letters, digits, hyphens, and dots, with valid DNS labels.'
+fi
 
 if [ "$(id -u)" -ne 0 ]; then
     printf '%s\n' 'setup-access-point: run this script as root (for example, with sudo).' >&2
@@ -71,14 +88,17 @@ nmcli connection modify "$PROFILE" \
     connection.autoconnect-priority 20 || fail "could not configure access-point connection profile $PROFILE."
 
 address_without_prefix=${PHOTO_AP_ADDRESS%%/*}
-catchall_content=address=/#/$address_without_prefix
+dnsmasq_content=$(printf '%s\n' \
+    '# The first address names the frame; the second is the catch-all that makes any typed address land on it.' \
+    "address=/$PHOTO_AP_HOSTNAME/$address_without_prefix" \
+    "address=/#/$address_without_prefix")
 mkdir -p "$DNSMASQ_CONFIG_DIR" || fail "could not create $DNSMASQ_CONFIG_DIR."
-current_catchall=
+current_dnsmasq=
 if [ -f "$DNSMASQ_CONFIG" ]; then
-    current_catchall=$(cat "$DNSMASQ_CONFIG") || fail "could not read $DNSMASQ_CONFIG."
+    current_dnsmasq=$(cat "$DNSMASQ_CONFIG") || fail "could not read $DNSMASQ_CONFIG."
 fi
-if [ "$current_catchall" != "$catchall_content" ]; then
-    printf '%s\n' "$catchall_content" > "$DNSMASQ_CONFIG" || fail "could not write $DNSMASQ_CONFIG."
+if [ "$current_dnsmasq" != "$dnsmasq_content" ]; then
+    printf '%s\n' "$dnsmasq_content" > "$DNSMASQ_CONFIG" || fail "could not write $DNSMASQ_CONFIG."
     printf 'Wrote shared-DNS catch-all configuration to %s.\n' "$DNSMASQ_CONFIG"
 else
     printf 'Shared-DNS catch-all configuration is already correct.\n'
@@ -119,7 +139,7 @@ printf '\n%s\n' '== Access point summary =='
 printf 'SSID: %s\n' "$PHOTO_AP_SSID"
 printf 'Wi-Fi password: %s\n' "$PHOTO_AP_PSK"
 printf 'Address: %s\n' "$PHOTO_AP_ADDRESS"
-printf 'Guest upload URL: http://%s\n' "$address_without_prefix"
+printf 'Guest URL: http://%s\n' "$PHOTO_AP_HOSTNAME"
 printf '%s\n' 'After the AP is active, run sudo ./deploy/install.sh so the QR code gets the Wi-Fi password.'
 printf '%s\n' 'There is no internet on the AP; that is expected.'
 if [ "${PHOTO_AP_ACTIVATE:-0}" != 1 ]; then

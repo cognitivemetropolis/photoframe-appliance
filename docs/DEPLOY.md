@@ -49,8 +49,14 @@ for about 40 seconds and the kiosk paints a QR code for 60 seconds.
   `/etc/photo-frame/ap.psk` (root:timpatrick, 0640), which `deploy/install.sh` writes
   from the NetworkManager profile. If that file is missing the kiosk shows the text
   and the address only — it never shows a code it cannot honour.
-- Under the code: "Join PhotoFrame" / "then open any web page - it lands here" /
-  "no internet on this network is normal" / `192.168.50.1`.
+- **Two codes are shown, in order:** left joins the wifi, right opens
+  `http://photoframe.lan`. The second one exists because browsers default to HTTPS and the
+  frame has no TLS; a scanned URL carries the scheme, so no guest ever hits an `https://`
+  error. The name resolves via the catch-all. `.lan` was chosen over a `.com` because a real
+  domain can be in a visitor's HSTS cache, which would force HTTPS and break the page.
+  `PHOTO_AP_HOSTNAME` (default `photoframe.lan`) is applied by `system/setup-access-point.sh`.
+- Under the codes: "no internet on this network is normal", then `or 192.168.50.1` as a
+  fallback.
 - `qrcode` is vendored as a wheel in `deploy/wheels/` and installed offline by
   `deploy/install.sh`, because the frame has no internet and cannot fetch packages.
 
