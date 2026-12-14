@@ -32,9 +32,15 @@ SENSITIVITY_LEVELS = {
 SENSITIVITY_ALIASES = {"wide": "high", "wide_high": "maximum"}
 SENSITIVITY_CHOICES = tuple(SENSITIVITY_LEVELS) + tuple(SENSITIVITY_ALIASES)
 
-# A hand at ~3 inches measured about 22,000 LSB (steady within ±400), while
-# room noise/person-at-10-ft were ±30/~50 and a walker only spiked to ~5,400.
-GESTURE_THRESHOLD = 2000  # LSB on |presence_value|, above ambient and brief spikes
+# Measured: a hand at ~3 inches is ~22,000 LSB (steady within ±400); a walking
+# person at 10 ft briefly peaks at ~5,400; an empty room is ±30 and a still
+# person at 10 ft is ~±50. This keeps the hand comfortable while excluding any
+# person in the room (≤5,400 measured) and the latched-body readings in the low
+# thousands that caused the false fires.
+GESTURE_THRESHOLD = 12000  # LSB on |presence_value|
+# The detector only re-arms after the signal falls below this, so a slow decay
+# or a latched reading cannot restart the clock immediately.
+GESTURE_RELEASE = 600
 # A real 35-second hand hold stayed above 2,000 for 24.4 seconds continuously:
 # the rise and the decay do not count, so the required hold is longer than this
 # number by roughly ten seconds. Tim's instruction is that the gesture is a
@@ -245,8 +251,19 @@ def valid_sleep_delay(value: object) -> Optional[float]:
 class GestureHold:
     """Detect one continuous above-threshold hold using caller-supplied time."""
 
-    def __init__(self, threshold: float, hold_s: float, cooldown_s: float) -> None:
+    def __init__(
+        self,
+        threshold: float,
+        hold_s: float,
+        cooldown_s: float,
+        release: Optional[float] = None,
+    ) -> None:
         self.threshold = abs(float(threshold))
+        self.release = (
+            self.threshold
+            if release is None
+            else min(self.threshold, max(0.0, float(release)))
+        )
         self.hold_s = max(0.0, float(hold_s))
         self.cooldown_s = max(0.0, float(cooldown_s))
         self._above_since: Optional[float] = None
@@ -257,7 +274,8 @@ class GestureHold:
 
     def update(self, value: float, now: float) -> bool:
         """Return True once per held gesture; ``now`` is monotonic test time."""
-        if abs(value) < self.threshold:
+        magnitude = abs(value)
+        if magnitude < self.release:
             self._above_since = None
             self._armed = True
             self.peak = 0
@@ -266,9 +284,14 @@ class GestureHold:
 
         if not self._armed:
             return False
+        if magnitude < self.threshold:
+            self._above_since = None
+            self.peak = 0
+            self.samples = 0
+            return False
         if self._above_since is None:
             self._above_since = now
-        self.peak = max(self.peak, abs(value))
+        self.peak = max(self.peak, magnitude)
         self.samples += 1
         if now < self._cooldown_until:
             return False
@@ -922,7 +945,10 @@ def run_sths34pf80(args: argparse.Namespace) -> int:
     last_state: Optional[bool] = None
     last_emit = 0.0
     gesture_hold = GestureHold(
-        GESTURE_THRESHOLD, GESTURE_HOLD_S, GESTURE_COOLDOWN_S
+        GESTURE_THRESHOLD,
+        GESTURE_HOLD_S,
+        GESTURE_COOLDOWN_S,
+        release=GESTURE_RELEASE,
     )
     source = "STHS34PF80"
     event_kind = "activity" if args.detection == "either" else args.detection

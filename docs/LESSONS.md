@@ -142,6 +142,18 @@ read both `sensor.presence` and `sensor.motion` every sample, but the unit passe
 discarded. *Rule:* when a sensor offers several detection flags, check which one the
 deployed argument actually selects, not just whether the code reads it.
 
+**A detector with no release margin re-fires forever.** The QR gesture first shipped with
+a 2000 LSB trip point and re-armed the moment the value fell below that same number. With
+an empty room it fired six times in twenty minutes. The log gave it away: every fire sat
+inside a single `activity_started` … `activity_ended` window that lasted 29 minutes, and
+the fires were exactly 60 s apart — the cooldown. While the sensor has presence latched it
+freezes its filter (AN5867), so the raw value stays elevated for minutes; the detector saw
+one continuous "hold" and re-armed as soon as it dipped a little. *Rules:* a gesture needs
+a trip point well above anything a person produces at distance (12000 against a hand's
+22,000 and a walker's 5,400), a separate release point far below it (600), and the peak
+value of every fire recorded in the event so the next occurrence is attributable instead of
+inferred.
+
 ## Deployment
 
 **A deploy is a push, not a pull.** The frame's `~/PhotoFrame` is a copy, not a git

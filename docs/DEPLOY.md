@@ -36,9 +36,13 @@ unit grants `CAP_NET_BIND_SERVICE` because the service runs unprivileged.
 A guest gets the password from the frame itself: hold a hand ~3 inches from the sensor
 for about 40 seconds and the kiosk paints a QR code for 60 seconds.
 
-- The monitor fires when **`|presence_value| ≥ 2000` for 30 s**. Measured basis: a hand
-  at 3 inches reads ~22,000 LSB, steady within ±400; an empty room reads ±30, a person
-  at 10 ft ~50, and a walker only spikes (~5,400) without sustaining.
+- The monitor fires when **`|presence_value| ≥ 12000` for 30 s**. Measured basis: a hand at
+  3 inches reads ~22,000 LSB, steady within ±400; an empty room reads ±30, a person at 10 ft
+  ~50, and a walker only spikes (~5,400) without sustaining. The first release of this
+  feature used 2000 and fired six times with an empty room — see the latch note below.
+- **Re-arm only below `GESTURE_RELEASE` (600).** The detector will not start a new clock
+  until the signal has fallen below 600, so a slow decay — or a latched reading — cannot
+  restart it immediately.
 - The rise (~1.5 s) and decay (~4 s) do not count toward the 30 s, so a real hold is
   ~40 seconds. A measured 35-second hold accumulated only 24.4 s above the threshold.
 - The QR is a `WIFI:T:WPA;S:PhotoFrame;P:…;;` URI built by the kiosk from
