@@ -208,6 +208,14 @@ layout model directly; they need no display and no sensor.
 - No automatic power-off when the room is empty: a Pi cannot be woken remotely, so the
   frame would stay off until someone reached the switch.
 - A person sitting perfectly still at 10 ft is not detectable by this sensor; walking is.
+- **Presence can latch for hours.** The embedded algorithm freezes its presence filter while
+  `PRES_FLAG` is set (AN5867 §7.1), so slow ambient drift — overnight thermostat setbacks in
+  particular — can keep `PRES_FLAG` true long after the room is empty, and the panel then
+  never sleeps. Measured: 8 h 22 min. It clears on an algorithm reset (`RESET_ALGO`, what the
+  driver's `_algorithm_reset()` writes), not on time. Instrumentation is running: one
+  `"event":"environment"` JSONL record a minute (`ambient`, `object`, `compensated`,
+  `presence_value`, `motion_value`, flags) to correlate drift with latches before changing
+  any behaviour. No fix is deployed yet.
 - No auth, no HTTPS, one household, one access point. That is the point, not an oversight.
 
 ## License

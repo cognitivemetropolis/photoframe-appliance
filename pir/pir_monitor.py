@@ -49,6 +49,10 @@ GESTURE_HOLD_S = 30.0
 GESTURE_COOLDOWN_S = 60.0
 NETWORK_QR_FILENAME = "network-qr.json"
 NETWORK_QR_DISPLAY_S = 60.0
+# Correlate ambient drift with presence latches; one-minute samples keep a
+# week's worth of environment data small.
+ENV_LOG_INTERVAL_S = 60.0
+ENV_LOG_EVENT = "environment"
 
 PRESENCE_THS = 0x20
 MOTION_THS = 0x22
@@ -367,6 +371,16 @@ def write_event(event: Event, jsonl_path: Optional[Path]) -> None:
     jsonl_path.parent.mkdir(parents=True, exist_ok=True)
     with jsonl_path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(record, separators=(",", ":")) + "\n")
+
+
+def write_jsonl_record(record: dict[str, object], jsonl_path: Optional[Path]) -> None:
+    if jsonl_path is None:
+        return
+
+    jsonl_path.parent.mkdir(parents=True, exist_ok=True)
+    with jsonl_path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, separators=(",", ":")) + "\n")
+        handle.flush()
 
 
 class DisplayAction(enum.Enum):
@@ -944,6 +958,7 @@ def run_sths34pf80(args: argparse.Namespace) -> int:
     stopped = False
     last_state: Optional[bool] = None
     last_emit = 0.0
+    last_env_log = time.monotonic()
     gesture_hold = GestureHold(
         GESTURE_THRESHOLD,
         GESTURE_HOLD_S,
@@ -1075,6 +1090,46 @@ def run_sths34pf80(args: argparse.Namespace) -> int:
                     detected = presence or motion
 
                 now = time.monotonic()
+                if (
+                    args.log_jsonl is not None
+                    and now - last_env_log >= ENV_LOG_INTERVAL_S
+                ):
+                    last_env_log = now
+                    try:
+                        if args.diagnostics:
+                            env_ambient = ambient
+                            env_object_value = object_value
+                            env_compensated_value = compensated_value
+                            env_motion_value = motion_value
+                        else:
+                            env_ambient = sensor.ambient_temperature
+                            env_object_value = sensor.object_temperature
+                            env_compensated_value = (
+                                sensor.compensated_object_temperature
+                            )
+                            env_motion_value = sensor.motion_value
+
+                        write_jsonl_record(
+                            {
+                                "event": ENV_LOG_EVENT,
+                                "timestamp": utc_now().isoformat(),
+                                "ambient": round(float(env_ambient), 2),
+                                "object": int(env_object_value),
+                                "compensated": int(env_compensated_value),
+                                "presence_value": int(presence_value),
+                                "motion_value": int(env_motion_value),
+                                "presence": int(presence),
+                                "motion": int(motion),
+                            },
+                            args.log_jsonl,
+                        )
+                    except Exception as exc:
+                        print(
+                            f"WARNING: Could not write environment sample: {exc}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+
                 if gesture_hold.update(presence_value, now):
                     try:
                         write_network_qr_request()
