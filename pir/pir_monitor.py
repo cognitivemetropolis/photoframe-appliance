@@ -53,6 +53,10 @@ NETWORK_QR_DISPLAY_S = 60.0
 # week's worth of environment data small.
 ENV_LOG_INTERVAL_S = 60.0
 ENV_LOG_EVENT = "environment"
+ANCHOR_DT_C = 0.3  # Measured object drift follows chip temperature; refresh after a 0.3°C shift.
+ANCHOR_QUIET_RAW = 200  # Stable empty-room re-anchors measured -34/-20; warm-up ramps reached -500.
+ANCHOR_QUIET_S = 60.0  # Let activity end and its signal decay before resetting the algorithm.
+ANCHOR_SETTLE_S = 5.0  # Avoid another anchor while the algorithm is settling after reset.
 
 PRESENCE_THS = 0x20
 MOTION_THS = 0x22
@@ -310,6 +314,61 @@ class GestureHold:
 
         self._armed = False
         self._cooldown_until = now + self.cooldown_s
+        return True
+
+
+class AnchorGuard:
+    """Decide when to refresh the ambient anchor using caller-supplied time."""
+
+    def __init__(
+        self,
+        anchor_dt_c: float,
+        quiet_raw: float,
+        quiet_s: float,
+        settle_s: float,
+    ) -> None:
+        self.anchor_dt_c = abs(float(anchor_dt_c))
+        self.quiet_raw = abs(float(quiet_raw))
+        self.quiet_s = max(0.0, float(quiet_s))
+        self.settle_s = max(0.0, float(settle_s))
+        self.reference_ambient: Optional[float] = None
+        self.last_anchor_at: Optional[float] = None
+        self.activity_ended_at: Optional[float] = None
+        self._activity_active: Optional[bool] = None
+
+    def update(
+        self,
+        ambient: float,
+        presence_value: float,
+        activity_active: bool,
+        now: float,
+    ) -> bool:
+        """Return True when the room is quiet and the ambient anchor is stale."""
+        ambient = float(ambient)
+        if self.reference_ambient is None:
+            self.reference_ambient = ambient
+            self.last_anchor_at = now
+
+        if activity_active:
+            self._activity_active = True
+            self.activity_ended_at = None
+            return False
+
+        if self._activity_active is True or self.activity_ended_at is None:
+            self.activity_ended_at = now
+        self._activity_active = False
+
+        if now - self.activity_ended_at < self.quiet_s:
+            return False
+        if abs(presence_value) > self.quiet_raw:
+            return False
+        if now - self.last_anchor_at < self.settle_s:
+            return False
+        if abs(ambient - self.reference_ambient) < self.anchor_dt_c:
+            return False
+
+        self.reference_ambient = ambient
+        self.last_anchor_at = now
         return True
 
 
@@ -971,6 +1030,12 @@ def run_sths34pf80(args: argparse.Namespace) -> int:
         GESTURE_COOLDOWN_S,
         release=GESTURE_RELEASE,
     )
+    anchor_guard = AnchorGuard(
+        ANCHOR_DT_C,
+        ANCHOR_QUIET_RAW,
+        ANCHOR_QUIET_S,
+        ANCHOR_SETTLE_S,
+    )
     source = "STHS34PF80"
     event_kind = "activity" if args.detection == "either" else args.detection
     display = DisplayController(args, enabled=sensitivity != "off")
@@ -1005,6 +1070,7 @@ def run_sths34pf80(args: argparse.Namespace) -> int:
     keyboard = TerminalKeyboard(args.keyboard_wake)
     next_settings_poll = time.monotonic() + 2.0
     sensitivity_write_warning_logged = False
+    anchor_read_warning_logged = False
     try:
         while not stopped:
             now = time.monotonic()
@@ -1179,6 +1245,49 @@ def run_sths34pf80(args: argparse.Namespace) -> int:
                     )
                     write_event(event, args.log_jsonl)
                     display.handle_motion(event, args.log_jsonl)
+
+                try:
+                    anchor_ambient = float(sensor.ambient_temperature)
+                except Exception as exc:
+                    if not anchor_read_warning_logged:
+                        print(
+                            f"WARNING: Could not read ambient temperature for "
+                            f"anchor decision: {exc}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        anchor_read_warning_logged = True
+                else:
+                    previous_anchor = anchor_guard.reference_ambient
+                    if anchor_guard.update(
+                        anchor_ambient,
+                        presence_value,
+                        presence or motion,
+                        now,
+                    ):
+                        dt = abs(anchor_ambient - previous_anchor)
+                        try:
+                            sensor._algorithm_reset()
+                        except Exception as exc:
+                            print(
+                                f"WARNING: Could not reset STHS34PF80 algorithm "
+                                f"for ambient re-anchor: {exc}",
+                                file=sys.stderr,
+                                flush=True,
+                            )
+                        write_event(
+                            Event(
+                                "reanchored",
+                                source,
+                                utc_now(),
+                                detail={
+                                    "dt": round(dt, 2),
+                                    "ambient": round(anchor_ambient, 2),
+                                    "pv": int(presence_value),
+                                },
+                            ),
+                            args.log_jsonl,
+                        )
 
             display.tick(args.log_jsonl)
             time.sleep(
