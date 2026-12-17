@@ -58,6 +58,11 @@ PRESENCE_THS = 0x20
 MOTION_THS = 0x22
 ALGO_CONFIG = 0x28
 SEL_ABS = 0x02
+COMP_TYPE = 0x04
+# Datasheet: "Enables the embedded linear algorithm for compensating ambient
+# temperature variations in the object temperature. Default value: 0 (0:
+# disabled; 1: enabled)." Measured raw-object coupling is -2023 LSB/°C, near
+# the datasheet's 2000 LSB/°C sensitivity, so this compensation is necessary.
 
 # CTRL0 gain and SENS_DATA are deliberately never written: wide mode reduces
 # gain 8x and disables the embedded algorithms, while SENS_DATA holds the
@@ -168,7 +173,7 @@ def _read_sensitivity_registers(sensor: object) -> dict[str, Optional[int]]:
 
 def apply_sensitivity(sensor: object, level: str) -> dict[str, object]:
     """Apply one sensitivity level and return embedded-register readbacks."""
-    presence_threshold, motion_threshold, use_absolute = SENSITIVITY_LEVELS[level]
+    presence_threshold, motion_threshold, _ = SENSITIVITY_LEVELS[level]
 
     if level != "off":
         sensor._write_embedded_function(
@@ -178,14 +183,11 @@ def apply_sensitivity(sensor: object, level: str) -> dict[str, object]:
             MOTION_THS, int(motion_threshold).to_bytes(2, "little")
         )
 
-    # SEL_ABS is a read/modify/write so all unrelated ALGO_CONFIG bits survive.
+    # Preserve unrelated ALGO_CONFIG bits while enabling absolute mode and
+    # ambient compensation for every sensitivity level that sets thresholds.
     config_before = _read_embedded_function(sensor, ALGO_CONFIG, 1)[0]
     if level != "off":
-        config_after = (
-            config_before | SEL_ABS
-            if use_absolute
-            else config_before & ~SEL_ABS
-        )
+        config_after = config_before | SEL_ABS | COMP_TYPE
         sensor._write_embedded_function(ALGO_CONFIG, bytes([config_after]))
     else:
         config_after = config_before
@@ -204,18 +206,21 @@ def sensitivity_log_line(
     prefix: str, level: str, readbacks: dict[str, object]
 ) -> str:
     """Format the startup/live sensitivity status as a single log line."""
-    presence_threshold, motion_threshold, use_absolute = SENSITIVITY_LEVELS[level]
+    presence_threshold, motion_threshold, _ = SENSITIVITY_LEVELS[level]
     if level == "off":
         presence_text = motion_text = "unchanged"
         algo_config = readbacks.get("algo_config")
         if algo_config is None:
             abs_text = "unknown"
+            comp_text = "unknown"
         else:
             abs_text = "on" if algo_config & SEL_ABS else "off"
+            comp_text = "on" if algo_config & COMP_TYPE else "off"
     else:
         presence_text = str(presence_threshold)
         motion_text = str(motion_threshold)
-        abs_text = "on" if use_absolute else "off"
+        abs_text = "on"
+        comp_text = "on"
 
     if any(value is None for value in readbacks.values()):
         register_text = " readback=unavailable"
@@ -229,7 +234,8 @@ def sensitivity_log_line(
         register_text = f" readback=[{values}]"
     return (
         f"{prefix}: level={level} presence_ths={presence_text} "
-        f"motion_ths={motion_text} SEL_ABS={abs_text}{register_text}"
+        f"motion_ths={motion_text} SEL_ABS={abs_text} "
+        f"COMP_TYPE={comp_text}{register_text}"
     )
 
 

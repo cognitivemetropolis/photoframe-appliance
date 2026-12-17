@@ -208,14 +208,14 @@ layout model directly; they need no display and no sensor.
 - No automatic power-off when the room is empty: a Pi cannot be woken remotely, so the
   frame would stay off until someone reached the switch.
 - A person sitting perfectly still at 10 ft is not detectable by this sensor; walking is.
-- **Presence can latch for hours.** The embedded algorithm freezes its presence filter while
-  `PRES_FLAG` is set (AN5867 §7.1), so slow ambient drift — overnight thermostat setbacks in
-  particular — can keep `PRES_FLAG` true long after the room is empty, and the panel then
-  never sleeps. Measured: 8 h 22 min. It clears on an algorithm reset (`RESET_ALGO`, what the
-  driver's `_algorithm_reset()` writes), not on time. Instrumentation is running: one
-  `"event":"environment"` JSONL record a minute (`ambient`, `object`, `compensated`,
-  `presence_value`, `motion_value`, flags) to correlate drift with latches before changing
-  any behaviour. No fix is deployed yet.
+- **Presence used to latch for hours; the cause was compensation switched off.** The
+  embedded algorithm freezes its presence filter while `PRES_FLAG` is set, so ambient drift
+  accumulates — and `ALGO_CONFIG` `COMP_TYPE` (bit 2) defaults to disabled, so nothing was
+  cancelling it. The raw reading tracked chip temperature at −2023 LSB/°C; 3–4 °C of die
+  movement against a 120 LSB threshold latched presence for up to 10 h 54 m. Fixed by
+  enabling `COMP_TYPE` alongside `SEL_ABS` (`algo_config=0x06`). Check with
+  `SEL_ABS=on COMP_TYPE=on` at service start, and note that `object` and `compensated`
+  reading identical means compensation is off.
 - No auth, no HTTPS, one household, one access point. That is the point, not an oversight.
 
 ## License

@@ -43,6 +43,13 @@ for about 40 seconds and the kiosk paints a QR code for 60 seconds.
 - **Re-arm only below `GESTURE_RELEASE` (600).** The detector will not start a new clock
   until the signal has fallen below 600, so a slow decay — or a latched reading — cannot
   restart it immediately.
+- **Ambient compensation is enabled at every level** (`ALGO_CONFIG` `COMP_TYPE`, bit 2, on
+  top of `SEL_ABS`). The datasheet defaults it **off**, and while it was off the raw object
+  reading tracked chip temperature at −2023 LSB/°C — 3.4 °C of die movement became ~6900 LSB
+  against a 120 LSB threshold, which latched presence for hours (3 h, 8 h 22 m, 2 h 41 m,
+  10 h 54 m, 4 h 04 m over three days). Confirm it is on by checking `SEL_ABS=on COMP_TYPE=on
+  readback=[algo_config=0x06,…]` at service start; `object` and `compensated` reading
+  identically means compensation is off.
 - The rise (~1.5 s) and decay (~4 s) do not count toward the 30 s, so a real hold is
   ~40 seconds. A measured 35-second hold accumulated only 24.4 s above the threshold.
 - The QR is a `WIFI:T:WPA;S:PhotoFrame;P:…;;` URI built by the kiosk from

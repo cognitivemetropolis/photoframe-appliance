@@ -154,6 +154,26 @@ a trip point well above anything a person produces at distance (12000 against a 
 value of every fire recorded in the event so the next occurrence is attributable instead of
 inferred.
 
+**A sensor can be "working" while its compensation is switched off.** Three days of data on
+this frame: `object` and `compensated` read *identical in every record* (difference exactly
+0), the raw object reading tracked chip temperature at **−2023 LSB/°C** (the datasheet's own
+SENSITIVITY is 2000 LSB/°C), and the presence signal sat pinned at −4,500 against a 120 LSB
+trip point. Latches lasted 3 h, 8 h 22 m, 2 h 41 m, 10 h 54 m and 4 h 04 m, day and night.
+
+Cause: the datasheet says `ALGO_CONFIG` bit 2 (`COMP_TYPE`) "enables the embedded linear
+algorithm for compensating ambient temperature variations in the object temperature", and
+**defaults to disabled**. The code that turned on `SEL_ABS` wrote `ALGO_CONFIG = 0x02` — the
+ABS bit alone — and never set bit 2, so nothing ever cancelled the ambient coupling. The
+sensor chip sits above the SoC inside a case, so it moves 3–4 °C with the Pi's workload and
+the panel's backlight; at 2000 LSB/°C that is ~7000 LSB of drift, 57× the threshold.
+
+*Rules:* (1) when a part has a compensation path, prove it is *on* before blaming the
+algorithm — compare raw against compensated, they must differ; (2) a constant offset that
+scales with a physical quantity is a missing term, not noise, and no threshold tweak will
+fix it; (3) plot the raw series against the physical driver (here chip temperature) before
+theorising about time of day — the correlation (−0.87) named the cause faster than any
+theory.
+
 ## Deployment
 
 **A deploy is a push, not a pull.** The frame's `~/PhotoFrame` is a copy, not a git
