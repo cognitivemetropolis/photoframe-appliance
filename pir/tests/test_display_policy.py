@@ -1,10 +1,15 @@
 """Display policy: every wake/sleep decision, no hardware, no clock."""
 
 import json
+from argparse import Namespace
 
-import pytest
-
-from pir_monitor import DisplayAction, DisplayPolicy, parse_wlr_output
+import pir_monitor
+from pir_monitor import (
+    DisplayAction,
+    DisplayController,
+    DisplayPolicy,
+    parse_wlr_output,
+)
 
 
 def policy(delay=30.0, enabled=True):
@@ -88,6 +93,86 @@ def test_repeated_end_events_do_not_stack_deadlines():
     assert p.tick(now=15.0) is DisplayAction.SLEEP
 
 
+def test_zero_to_positive_delay_arms_sleep_when_awake_and_idle():
+    p = policy(delay=0.0)
+    p.on_presence(True, now=1.0)
+    p.update_sleep_delay(0.0, now=2.0)
+    assert p.on_presence(False, now=3.0) is None
+    assert p.awake is True
+
+    assert p.update_sleep_delay(15.0, now=10.0) is True
+    assert p.tick(now=24.9) is None
+    assert p.tick(now=25.0) is DisplayAction.SLEEP
+
+
+def test_zero_to_positive_delay_does_not_arm_while_activity_is_active():
+    p = policy(delay=0.0)
+    p.on_presence(True, now=1.0)
+    p.update_sleep_delay(0.0, now=2.0)
+
+    assert p.update_sleep_delay(15.0, now=10.0) is False
+    assert p.tick(now=100.0) is None
+    assert p.on_presence(False, now=101.0) is None
+    assert p.tick(now=115.9) is None
+    assert p.tick(now=116.0) is DisplayAction.SLEEP
+
+
+def test_reconcile_manual_wake_arms_idle_sleep():
+    p = policy(delay=30.0)
+    assert p.reconcile(display_on=True, now=10.0) is None
+    assert p.awake is True
+    assert p.tick(now=39.9) is None
+    assert p.tick(now=40.0) is DisplayAction.SLEEP
+
+
+def test_reconcile_external_sleep_clears_pending_deadline():
+    p = policy(delay=30.0)
+    p.on_presence(True, now=0.0)
+    p.on_presence(False, now=1.0)
+    assert p.reconcile(display_on=False, now=2.0) is None
+    assert p.awake is False
+    assert p.tick(now=100.0) is None
+
+
+def test_reenable_display_control_applies_current_activity_state():
+    args = Namespace(sleep_delay=30.0, display_control="wlopm")
+    controller = DisplayController(args, enabled=False)
+    controller.policy.set_enabled(True)
+    actions = []
+    controller._apply = lambda action, event, path: actions.append(
+        (action, event.state)
+    )
+
+    controller.handle_current_state(True, "activity", "sensor", None)
+
+    assert actions == [(DisplayAction.WAKE, "activity_started")]
+    assert controller.policy.awake is True
+    assert controller.policy.tick(100.0) is None
+
+
+def test_controller_periodically_reconciles_external_display_wake(monkeypatch):
+    args = Namespace(
+        sleep_delay=30.0,
+        display_control="wlopm",
+        display_output="HDMI-A-1",
+        display_timeout=1.0,
+    )
+    controller = DisplayController(args)
+    controller.query_display_on = lambda: True
+    events = []
+    monkeypatch.setattr(
+        pir_monitor, "write_event", lambda event, path: events.append(event)
+    )
+    monkeypatch.setattr(pir_monitor.time, "monotonic", lambda: 10.0)
+
+    controller.tick(None)
+
+    assert controller.policy.awake is True
+    assert controller.policy.tick(39.9) is None
+    assert len(events) == 1
+    assert events[0].state == "display_reconciled"
+
+
 WL = [
     {
         "name": "HDMI-A-1",
@@ -144,4 +229,3 @@ def test_parse_wlr_output_enabled_without_a_mode():
 def test_parse_wlr_output_tolerates_garbage():
     assert parse_wlr_output("not json", "HDMI-A-1") == (False, None)
     assert parse_wlr_output("{}", "HDMI-A-1") == (False, None)
-

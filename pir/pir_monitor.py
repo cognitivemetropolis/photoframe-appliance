@@ -53,10 +53,13 @@ NETWORK_QR_DISPLAY_S = 60.0
 # week's worth of environment data small.
 ENV_LOG_INTERVAL_S = 60.0
 ENV_LOG_EVENT = "environment"
+# Incident: an external wlopm wake left the panel on with no policy deadline.
+DISPLAY_VERIFY_S = 30.0
 ANCHOR_DT_C = 0.3  # Measured object drift follows chip temperature; refresh after a 0.3°C shift.
 ANCHOR_QUIET_RAW = 200  # Stable empty-room re-anchors measured -34/-20; warm-up ramps reached -500.
 ANCHOR_QUIET_S = 60.0  # Let activity end and its signal decay before resetting the algorithm.
 ANCHOR_SETTLE_S = 5.0  # Avoid another anchor while the algorithm is settling after reset.
+ANCHOR_RECOVERY_LATCH_S = 300.0  # Recover a drift-induced latch after five minutes.
 
 PRESENCE_THS = 0x20
 MOTION_THS = 0x22
@@ -177,7 +180,7 @@ def _read_sensitivity_registers(sensor: object) -> dict[str, Optional[int]]:
 
 def apply_sensitivity(sensor: object, level: str) -> dict[str, object]:
     """Apply one sensitivity level and return embedded-register readbacks."""
-    presence_threshold, motion_threshold, _ = SENSITIVITY_LEVELS[level]
+    presence_threshold, motion_threshold, absolute_mode = SENSITIVITY_LEVELS[level]
 
     if level != "off":
         sensor._write_embedded_function(
@@ -187,11 +190,14 @@ def apply_sensitivity(sensor: object, level: str) -> dict[str, object]:
             MOTION_THS, int(motion_threshold).to_bytes(2, "little")
         )
 
-    # Preserve unrelated ALGO_CONFIG bits while enabling absolute mode and
-    # ambient compensation for every sensitivity level that sets thresholds.
+    # Preserve unrelated ALGO_CONFIG bits while applying the level's direction
+    # handling and keeping ambient compensation enabled.
     config_before = _read_embedded_function(sensor, ALGO_CONFIG, 1)[0]
     if level != "off":
-        config_after = config_before | SEL_ABS | COMP_TYPE
+        config_after = config_before & ~SEL_ABS
+        if absolute_mode:
+            config_after |= SEL_ABS
+        config_after |= COMP_TYPE
         sensor._write_embedded_function(ALGO_CONFIG, bytes([config_after]))
     else:
         config_after = config_before
@@ -326,15 +332,19 @@ class AnchorGuard:
         quiet_raw: float,
         quiet_s: float,
         settle_s: float,
+        recovery_latch_s: float = ANCHOR_RECOVERY_LATCH_S,
     ) -> None:
         self.anchor_dt_c = abs(float(anchor_dt_c))
         self.quiet_raw = abs(float(quiet_raw))
         self.quiet_s = max(0.0, float(quiet_s))
         self.settle_s = max(0.0, float(settle_s))
+        self.recovery_latch_s = max(0.0, float(recovery_latch_s))
         self.reference_ambient: Optional[float] = None
         self.last_anchor_at: Optional[float] = None
         self.activity_ended_at: Optional[float] = None
+        self.activity_started_at: Optional[float] = None
         self._activity_active: Optional[bool] = None
+        self._recovery_done_for_activity = False
 
     def update(
         self,
@@ -343,33 +353,50 @@ class AnchorGuard:
         activity_active: bool,
         now: float,
     ) -> bool:
-        """Return True when the room is quiet and the ambient anchor is stale."""
+        """Return whether an anchor reset is due; call commit after it succeeds."""
         ambient = float(ambient)
         if self.reference_ambient is None:
             self.reference_ambient = ambient
             self.last_anchor_at = now
 
         if activity_active:
+            if self._activity_active is not True:
+                self.activity_started_at = now
             self._activity_active = True
             self.activity_ended_at = None
-            return False
+        else:
+            if self._activity_active is True or self.activity_ended_at is None:
+                self.activity_ended_at = now
+            self._activity_active = False
+            self.activity_started_at = None
+            self._recovery_done_for_activity = False
 
-        if self._activity_active is True or self.activity_ended_at is None:
-            self.activity_ended_at = now
-        self._activity_active = False
-
-        if now - self.activity_ended_at < self.quiet_s:
-            return False
-        if abs(presence_value) > self.quiet_raw:
-            return False
-        if now - self.last_anchor_at < self.settle_s:
+        if self.last_anchor_at is None or now - self.last_anchor_at < self.settle_s:
             return False
         if abs(ambient - self.reference_ambient) < self.anchor_dt_c:
             return False
 
+        if activity_active:
+            return (
+                not self._recovery_done_for_activity
+                and self.activity_started_at is not None
+                and now - self.activity_started_at >= self.recovery_latch_s
+            )
+
+        if self.activity_ended_at is None:
+            return False
+        if now - self.activity_ended_at < self.quiet_s:
+            return False
+        if abs(presence_value) > self.quiet_raw:
+            return False
+        return True
+
+    def commit(self, ambient: float, now: float) -> None:
+        """Record a new anchor after the caller successfully resets the chip."""
         self.reference_ambient = ambient
         self.last_anchor_at = now
-        return True
+        if self._activity_active:
+            self._recovery_done_for_activity = True
 
 
 def write_network_qr_request() -> None:
@@ -469,17 +496,19 @@ class DisplayPolicy:
         self._awake = False
         self._deadline: Optional[float] = None
         self._zero_means_never = False
+        self._activity_active = False
 
     def update_sleep_delay(self, sleep_delay: float, now: float) -> bool:
-        """Apply a live setting, rebasing any pending deadline from ``now``."""
+        """Apply a live setting and schedule sleep if the panel is awake and idle."""
         self.sleep_delay = max(0.0, float(sleep_delay))
         self._zero_means_never = self.sleep_delay == 0
-        pending = self._deadline is not None
-        if pending:
-            self._deadline = (
-                now + self.sleep_delay if self.sleep_delay > 0 else None
-            )
-        return pending and self.sleep_delay > 0
+        if self.sleep_delay <= 0:
+            self._deadline = None
+        elif self._awake and not self._activity_active:
+            self._deadline = now + self.sleep_delay
+        else:
+            self._deadline = None
+        return self._deadline is not None
 
     def set_enabled(self, enabled: bool) -> None:
         """Enable or pause display control without issuing a display command."""
@@ -491,6 +520,8 @@ class DisplayPolicy:
             # The display may have changed while control was paused. Treat its
             # state as unknown so the next presence/activity can wake it.
             self._awake = False
+        else:
+            self._activity_active = False
 
     def _get_awake(self) -> bool:
         return self._awake
@@ -502,6 +533,7 @@ class DisplayPolicy:
     ) -> Optional[DisplayAction]:
         if not self.enabled:
             return None
+        self._activity_active = detected
         if detected:
             self._deadline = None
             if self._awake:
@@ -527,9 +559,25 @@ class DisplayPolicy:
         if not self._awake:
             self._awake = True
             action = DisplayAction.WAKE
-        if self.sleep_delay > 0:
+        if self.sleep_delay > 0 and not self._activity_active:
             self._deadline = now + self.sleep_delay
         return action
+
+    def reconcile(self, display_on: bool, now: float) -> Optional[DisplayAction]:
+        """Adopt the observed panel state and re-arm idle sleep when it is on."""
+        if not self.enabled:
+            return None
+        if display_on and not self._awake:
+            self._awake = True
+            self._deadline = (
+                now + self.sleep_delay
+                if self.sleep_delay > 0 and not self._activity_active
+                else None
+            )
+        elif not display_on and self._awake:
+            self._awake = False
+            self._deadline = None
+        return None
 
     def tick(self, now: float) -> Optional[DisplayAction]:
         if not self.enabled or self._deadline is None:
@@ -582,6 +630,7 @@ class DisplayController:
             enabled=args.display_control != "none" and enabled,
         )
         self.sleep_context: Optional[Event] = None
+        self._last_display_verify: Optional[float] = None
 
     def handle_motion(self, event: Event, jsonl_path: Optional[Path]) -> None:
         if not self.policy.enabled:
@@ -604,6 +653,21 @@ class DisplayController:
         """Nobody has been seen yet (startup); arm the sleep deadline."""
         self.handle_motion(event, jsonl_path)
 
+    def handle_current_state(
+        self,
+        detected: Optional[bool],
+        event_kind: str,
+        source: str,
+        jsonl_path: Optional[Path],
+    ) -> None:
+        """Apply the latest known sensor state after display control resumes."""
+        if detected is None or not self.policy.enabled:
+            return
+        state = "started" if detected else "idle"
+        self.handle_motion(
+            Event(f"{event_kind}_{state}", source, utc_now()), jsonl_path
+        )
+
     def handle_keyboard_activity(
         self, event: Event, jsonl_path: Optional[Path]
     ) -> None:
@@ -623,11 +687,76 @@ class DisplayController:
 
     def tick(self, jsonl_path: Optional[Path]) -> None:
         action = self.policy.tick(time.monotonic())
-        if action is not DisplayAction.SLEEP:
-            return
-        event = self.sleep_context or Event("display_idle", "display", utc_now())
-        self.sleep_context = None
-        self._apply(action, event, jsonl_path)
+        if action is DisplayAction.SLEEP:
+            event = self.sleep_context or Event("display_idle", "display", utc_now())
+            self.sleep_context = None
+            self._apply(action, event, jsonl_path)
+
+        now = time.monotonic()
+        if (
+            self._last_display_verify is None
+            or now - self._last_display_verify >= DISPLAY_VERIFY_S
+        ):
+            self._last_display_verify = now
+            display_on = self.query_display_on()
+            if display_on is not None:
+                was_awake = self.policy.awake
+                self.policy.reconcile(display_on, time.monotonic())
+                if display_on and not was_awake and self.policy.awake:
+                    write_event(
+                        Event(
+                            "display_reconciled",
+                            "DisplayControl",
+                            utc_now(),
+                            detail={"panel": "on"},
+                        ),
+                        jsonl_path,
+                    )
+
+    def query_display_on(self) -> Optional[bool]:
+        """Query the configured output when the selected backend supports it."""
+        try:
+            if self.args.display_control == "wlopm":
+                completed = subprocess.run(
+                    ["wlopm"],
+                    check=True,
+                    timeout=self.args.display_timeout,
+                    env=self.environment(),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                for line in (completed.stdout or "").splitlines():
+                    fields = line.split()
+                    if (
+                        len(fields) >= 2
+                        and fields[0] == self.args.display_output
+                        and fields[1] in ("on", "off")
+                    ):
+                        return fields[1] == "on"
+                return None
+            if self.args.display_control == "wlr-randr":
+                completed = subprocess.run(
+                    ["wlr-randr", "--json"],
+                    check=True,
+                    timeout=self.args.display_timeout,
+                    env=self.environment(),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                output = completed.stdout or ""
+                try:
+                    document = json.loads(output)
+                except (TypeError, ValueError):
+                    return None
+                if not isinstance(document, list):
+                    return None
+                enabled, _ = parse_wlr_output(output, self.args.display_output)
+                return enabled
+            return None
+        except Exception:
+            return None
 
     def _apply(
         self,
@@ -1071,6 +1200,7 @@ def run_sths34pf80(args: argparse.Namespace) -> int:
     next_settings_poll = time.monotonic() + 2.0
     sensitivity_write_warning_logged = False
     anchor_read_warning_logged = False
+    anchor_reset_warning_logged = False
     try:
         while not stopped:
             now = time.monotonic()
@@ -1102,9 +1232,17 @@ def run_sths34pf80(args: argparse.Namespace) -> int:
                             sensitivity_write_warning_logged = True
                     else:
                         sensitivity = new_sensitivity
+                        was_enabled = display.policy.enabled
                         display.policy.set_enabled(
                             args.display_control != "none" and sensitivity != "off"
                         )
+                        if not was_enabled and display.policy.enabled:
+                            display.handle_current_state(
+                                last_state,
+                                event_kind,
+                                source,
+                                args.log_jsonl,
+                            )
                         print(
                             sensitivity_log_line(
                                 "Sensitivity changed",
@@ -1265,29 +1403,35 @@ def run_sths34pf80(args: argparse.Namespace) -> int:
                         presence or motion,
                         now,
                     ):
+                        assert previous_anchor is not None
                         dt = abs(anchor_ambient - previous_anchor)
                         try:
                             sensor._algorithm_reset()
                         except Exception as exc:
-                            print(
-                                f"WARNING: Could not reset STHS34PF80 algorithm "
-                                f"for ambient re-anchor: {exc}",
-                                file=sys.stderr,
-                                flush=True,
+                            if not anchor_reset_warning_logged:
+                                print(
+                                    f"WARNING: Could not reset STHS34PF80 algorithm "
+                                    f"for ambient re-anchor: {exc}",
+                                    file=sys.stderr,
+                                    flush=True,
+                                )
+                                anchor_reset_warning_logged = True
+                        else:
+                            anchor_guard.commit(anchor_ambient, now)
+                            anchor_reset_warning_logged = False
+                            write_event(
+                                Event(
+                                    "reanchored",
+                                    source,
+                                    utc_now(),
+                                    detail={
+                                        "dt": round(dt, 2),
+                                        "ambient": round(anchor_ambient, 2),
+                                        "pv": int(presence_value),
+                                    },
+                                ),
+                                args.log_jsonl,
                             )
-                        write_event(
-                            Event(
-                                "reanchored",
-                                source,
-                                utc_now(),
-                                detail={
-                                    "dt": round(dt, 2),
-                                    "ambient": round(anchor_ambient, 2),
-                                    "pv": int(presence_value),
-                                },
-                            ),
-                            args.log_jsonl,
-                        )
 
             display.tick(args.log_jsonl)
             time.sleep(

@@ -79,6 +79,7 @@ def test_reanchor_updates_reference_for_subsequent_drift():
     assert guard.update(reference, 0, False, 0) is False
 
     assert guard.update(first_drift, 0, False, ANCHOR_QUIET_S) is True
+    guard.commit(first_drift, ANCHOR_QUIET_S)
     assert guard.reference_ambient == first_drift
     assert guard.update(
         first_drift, 0, False, ANCHOR_QUIET_S + ANCHOR_SETTLE_S
@@ -95,6 +96,7 @@ def test_previous_anchor_settle_period_blocks_another_reanchor():
     next_drift = first_drift + ANCHOR_DT_C
     assert guard.update(reference, 0, False, 0) is False
     assert guard.update(first_drift, 0, False, ANCHOR_QUIET_S) is True
+    guard.commit(first_drift, ANCHOR_QUIET_S)
 
     assert guard.update(
         next_drift,
@@ -116,3 +118,40 @@ def test_negative_temperature_drift_reanchors_by_magnitude():
     quiet_at = ANCHOR_QUIET_S
     assert positive.update(27.4, 0, False, quiet_at) is True
     assert negative.update(26.6, 0, False, quiet_at) is True
+
+
+def test_candidate_does_not_advance_anchor_until_reset_is_committed():
+    guard = make_guard()
+    assert guard.update(27.0, 0, False, 0) is False
+
+    assert guard.update(27.4, 0, False, ANCHOR_QUIET_S) is True
+    assert guard.reference_ambient == 27.0
+    assert guard.last_anchor_at == 0
+
+    # If the caller's reset failed, the same candidate remains eligible.
+    assert guard.update(27.4, 0, False, ANCHOR_QUIET_S + 1) is True
+    guard.commit(27.4, ANCHOR_QUIET_S + 1)
+    assert guard.reference_ambient == 27.4
+    assert guard.last_anchor_at == ANCHOR_QUIET_S + 1
+
+
+def test_stuck_activity_recovers_after_five_minutes_and_temperature_drift():
+    guard = make_guard()
+    assert guard.update(27.0, 0, False, 0) is False
+    assert guard.update(27.0, 500, True, 10) is False
+
+    recovered_ambient = 27.0 + ANCHOR_DT_C
+    assert guard.update(recovered_ambient, 800, True, 10 + 299.9) is False
+    assert guard.update(recovered_ambient, 800, True, 310) is True
+    guard.commit(recovered_ambient, 310)
+
+    # Permit one recovery reset per continuous activity latch.
+    assert guard.update(27.0 + 2 * ANCHOR_DT_C, 900, True, 620) is False
+
+
+def test_stuck_activity_without_temperature_drift_does_not_recover():
+    guard = make_guard()
+    assert guard.update(27.0, 0, False, 0) is False
+    assert guard.update(27.0, 500, True, 10) is False
+
+    assert guard.update(27.0, 800, True, 10 + 600) is False
