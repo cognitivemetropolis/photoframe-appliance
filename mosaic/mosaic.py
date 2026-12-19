@@ -282,16 +282,40 @@ def load_cropped_pixmap(path, target_size):
     """Load an image, crop-fill it to the target tile size, and return a pixmap."""
     reader = QImageReader(str(path))
     reader.setAutoTransform(True)
-    image = reader.read()
+    source_size = reader.size()
 
-    if image.isNull():
-        return QPixmap()
+    if not source_size.isValid():
+        image = reader.read()
+        if image.isNull():
+            return QPixmap()
+        scaled = image.scaled(
+            target_size,
+            Qt.KeepAspectRatioByExpanding,
+            Qt.SmoothTransformation,
+        )
+    else:
+        scale = max(
+            target_size.width() / source_size.width(),
+            target_size.height() / source_size.height(),
+        )
+        cover_size = QSize(
+            max(target_size.width(), round(source_size.width() * scale)),
+            max(target_size.height(), round(source_size.height() * scale)),
+        )
+        decode_size = QSize(
+            min(source_size.width(), cover_size.width() * 2),
+            min(source_size.height(), cover_size.height() * 2),
+        )
+        reader.setScaledSize(decode_size)
+        image = reader.read()
+        if image.isNull():
+            return QPixmap()
+        scaled = image.scaled(
+            cover_size,
+            Qt.IgnoreAspectRatio,
+            Qt.SmoothTransformation,
+        )
 
-    scaled = image.scaled(
-        target_size,
-        Qt.KeepAspectRatioByExpanding,
-        Qt.SmoothTransformation,
-    )
     x = max(0, (scaled.width() - target_size.width()) // 2)
     y = max(0, (scaled.height() - target_size.height()) // 2)
     cropped = scaled.copy(x, y, target_size.width(), target_size.height())
