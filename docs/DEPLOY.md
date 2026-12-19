@@ -201,19 +201,20 @@ output while the screen stays dark.
 
 ## Protected actions and the on-frame code
 
-Delete, shut down and restart require a four-digit code that only appears on the
-frame's screen.
+**Shut down and restart** require a four-digit code that only appears on the frame's screen.
+**Deleting a photo does not** — the gallery asks a plain Delete/Cancel confirmation instead.
 
-- The uploader generates it and writes `~/.cache/photo-frame/display-code.json`.
+- The uploader generates the power code and writes `~/.cache/photo-frame/display-code.json`.
   No HTTP route serves that directory, so the code never reaches the browser.
 - The mosaic polls it once a second and shows the digits full screen for 60 seconds.
 - Valid for 120 seconds, single use, voided by a newer request, dead after five
   wrong attempts.
-- Delete validates the filename *before* consuming the code, so a typo or a second
-  delete on the same photo returns 400/404 and leaves the code usable.
+- `DELETE /api/photos/{name}` takes no code. It still validates the filename first, so an
+  invalid, hidden or escaping name returns 400 and a missing file 404, and nothing is
+  removed. The safety catch is the confirmation in the page, not a code.
 
-The trade is deliberate: **these actions cannot be performed remotely.** Anyone able
-to see the frame can perform them, which is the intended definition of trust here.
+The trade is deliberate: **power actions cannot be performed remotely**, while photo
+deletion only has to be confirmed by whoever is on the frame's own access point.
 
 ## Power
 

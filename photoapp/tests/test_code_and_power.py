@@ -95,18 +95,18 @@ def test_generated_codes_are_four_digits_with_leading_zero(client, app_module, m
     assert any(code.startswith("0") for code in codes)
 
 
-def test_delete_requires_frame_code_header(client, app_module):
+def test_delete_without_frame_code_header_succeeds(client, app_module):
     photo = app_module.FINAL_DIR / "photo.jpg"
     photo.write_bytes(b"photo")
-    request_code(client, app_module)
 
     response = client.delete("/api/photos/photo.jpg")
 
-    assert response.status_code == 403
-    assert photo.is_file()
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "deleted": "photo.jpg"}
+    assert not photo.exists()
 
 
-def test_delete_rejects_wrong_code_without_removing_file(client, app_module):
+def test_delete_ignores_wrong_frame_code_header(client, app_module):
     photo = app_module.FINAL_DIR / "photo.jpg"
     photo.write_bytes(b"photo")
     request_code(client, app_module)
@@ -115,56 +115,45 @@ def test_delete_rejects_wrong_code_without_removing_file(client, app_module):
         "/api/photos/photo.jpg", headers={"X-Frame-Code": "wrong"}
     )
 
-    assert response.status_code == 403
-    assert photo.is_file()
+    assert response.status_code == 200
+    assert not photo.exists()
 
 
-def test_delete_with_right_code_succeeds_and_removes_file(client, app_module):
+def test_delete_does_not_consume_delete_code(client, app_module):
     photo = app_module.FINAL_DIR / "photo.jpg"
     photo.write_bytes(b"photo")
     code = request_code(client, app_module)
 
-    response = client.delete(
-        "/api/photos/photo.jpg", headers={"X-Frame-Code": code}
-    )
+    response = client.delete("/api/photos/photo.jpg")
 
     assert response.status_code == 200
     assert response.json() == {"ok": True, "deleted": "photo.jpg"}
     assert not photo.exists()
+    assert app_module._active_code["code"] == code
 
 
-def test_code_cannot_be_used_twice(client, app_module):
+def test_delete_can_remove_multiple_photos_without_codes(client, app_module):
     first_photo = app_module.FINAL_DIR / "first.jpg"
     second_photo = app_module.FINAL_DIR / "second.jpg"
     first_photo.write_bytes(b"first")
     second_photo.write_bytes(b"second")
-    code = request_code(client, app_module)
-    headers = {"X-Frame-Code": code}
 
-    first = client.delete("/api/photos/first.jpg", headers=headers)
-    second = client.delete("/api/photos/second.jpg", headers=headers)
+    first = client.delete("/api/photos/first.jpg")
+    second = client.delete("/api/photos/second.jpg")
 
     assert first.status_code == 200
-    assert second.status_code == 403
-    assert second_photo.is_file()
+    assert second.status_code == 200
+    assert not first_photo.exists()
+    assert not second_photo.exists()
 
 
-def test_five_wrong_attempts_discard_code(client, app_module):
+def test_invalid_delete_name_is_rejected_without_removing_photo(client, app_module):
     photo = app_module.FINAL_DIR / "photo.jpg"
     photo.write_bytes(b"photo")
-    code = request_code(client, app_module)
 
-    for _ in range(app_module.CODE_MAX_ATTEMPTS):
-        response = client.delete(
-            "/api/photos/photo.jpg", headers={"X-Frame-Code": "wrong"}
-        )
-        assert response.status_code == 403
+    response = client.delete("/api/photos/bad%40name.jpg")
 
-    correct_attempt = client.delete(
-        "/api/photos/photo.jpg", headers={"X-Frame-Code": code}
-    )
-
-    assert correct_attempt.status_code == 403
+    assert response.status_code == 400
     assert photo.is_file()
 
 
@@ -193,17 +182,37 @@ def test_power_endpoint_validates_and_schedules_action(
     assert correct.json() == {"action": "restart", "scheduled": True}
 
 
-def test_delete_still_rejects_dotfiles_and_traversal_with_valid_code(client, app_module):
-    dotfile = app_module.FINAL_DIR / ".hidden.jpg"
-    dotfile.write_bytes(b"hidden")
-    code = request_code(client, app_module)
-    headers = {"X-Frame-Code": code}
+def test_power_code_cannot_be_used_twice(
+    client, app_module, safe_power_commands, monkeypatch
+):
+    scheduled_actions = []
+    monkeypatch.setattr(app_module, "_run_power_command", scheduled_actions.append)
+    code = request_code(client, app_module, action="restart")
 
-    dotfile_response = client.delete("/api/photos/.hidden.jpg", headers=headers)
-    traversal_response = client.delete(
-        "/api/photos/..%2Fescape.jpg", headers=headers
-    )
+    first = client.post("/api/power", json={"action": "restart", "code": code})
+    second = client.post("/api/power", json={"action": "restart", "code": code})
+
+    assert first.status_code == 200
+    assert second.status_code == 403
+    assert scheduled_actions == ["restart"]
+
+
+def test_delete_still_rejects_dotfiles_and_containment_escape(
+    client, app_module, tmp_path
+):
+    dotfile = app_module.FINAL_DIR / ".hidden.png"
+    dotfile.write_bytes(b"hidden")
+    outside = tmp_path / "outside.jpg"
+    outside.write_bytes(b"outside")
+    escape = app_module.FINAL_DIR / "escape.jpg"
+    escape.symlink_to(outside)
+
+    dotfile_response = client.delete("/api/photos/.hidden.png")
+    invalid_response = client.delete("/api/photos/..%2Fescape.jpg")
+    containment_response = client.delete("/api/photos/escape.jpg")
 
     assert dotfile_response.status_code == 400
-    assert traversal_response.status_code in (400, 404)
+    assert invalid_response.status_code in (400, 404)
+    assert containment_response.status_code == 400
     assert dotfile.is_file()
+    assert outside.is_file()

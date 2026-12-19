@@ -164,11 +164,18 @@ thresholds and whether both directions of movement count; `high` is the everyday
 and `maximum` trades false wakes for range. All four are written to the same settings file
 and picked up live by the kiosk and the presence monitor; nothing needs a restart.
 
-At the bottom, **Power** offers *Shut down* and *Restart*. Both — and photo deletion —
-require a **four-digit code shown on the frame**: the page asks for it, a "Show code on the
-frame" button makes the kiosk display it for 60 seconds, and the code is valid for two
-minutes, once. The code proves someone is standing in front of the frame, which is the
-point: these actions cannot be done remotely, and a stray tap cannot wipe a photo.
+At the bottom, **Power** offers *Shut down* and *Restart*. Both require a **four-digit code
+shown on the frame**: the page asks for it, a "Show code on the frame" button makes the kiosk
+display it for 60 seconds, and the code is valid for two minutes, once. The code proves
+someone is standing in front of the frame, which is the point: these actions cannot be done
+remotely.
+
+**Deleting a photo no longer needs a code.** The gallery asks a plain "Delete this photo?
+This cannot be undone." confirmation — Delete or Cancel — and then removes the file. Deletion
+is already bounded by the frame's own access point (there is no internet-side route to the
+page), so the code was doing little beyond adding taps; the confirmation is the safety catch
+against a stray tap. The trade is explicit: anyone connected to the PhotoFrame WiFi can now
+delete photos without visiting the frame.
 
 ## Operating it
 
@@ -199,7 +206,8 @@ layout model directly; they need no display and no sensor.
 
 - No internet and no NTP on the frame, so the clock drifts between boots. An RTC would fix
   it; the case would need room for it.
-- Delete, shutdown and restart need the on-frame code, so they cannot be done remotely.
+- Shutdown and restart need the on-frame code, so they cannot be done remotely; photo
+  deletion only asks for a Delete/Cancel confirmation on the page.
   That is deliberate: the code proves presence at the frame.
 - No watchdog on the compositor itself: if labwc dies, the kiosk restarts but nothing
   restarts the session.

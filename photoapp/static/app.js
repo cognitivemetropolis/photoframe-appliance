@@ -206,11 +206,11 @@ async function refreshGallery() {
       deleteButton.type = 'button';
       deleteButton.className = 'photo-delete';
       deleteButton.textContent = 'Delete';
-      deleteButton.addEventListener('click', () => {
-        openCodeDialog('delete', `Delete ${u.filename}? This cannot be undone.`, async (code) => {
+      deleteButton.addEventListener('click', async () => {
+        if (!await confirmAction(`Delete ${u.filename}? This cannot be undone.`)) return;
+        try {
           const response = await fetch('/api/photos/' + encodeURIComponent(u.filename), {
-            method: 'DELETE',
-            headers: { 'X-Frame-Code': code }
+            method: 'DELETE'
           });
           if (!response.ok) {
             throw new Error(await responseDetail(response, `Delete failed (${response.status})`));
@@ -224,7 +224,9 @@ async function refreshGallery() {
             gallery.appendChild(empty);
           }
           setElementStatus('photoStatus', `${u.filename} deleted`, 'ok');
-        });
+        } catch (e) {
+          setElementStatus('photoStatus', e.message || 'Delete failed', 'err');
+        }
       });
       card.appendChild(deleteButton);
       gallery.appendChild(card);
@@ -404,6 +406,70 @@ if (saveLayoutButton) {
       return;
     }
     saveGrid(grid);
+  });
+}
+
+const confirmDialog = document.getElementById('confirmDialog');
+const confirmMessage = document.getElementById('confirmMessage');
+const confirmDelete = document.getElementById('confirmDelete');
+const confirmCancel = document.getElementById('confirmCancel');
+let confirmDialogVersion = 0;
+let activeConfirmCleanup = null;
+
+function confirmAction(message) {
+  if (!confirmDialog || !confirmMessage || !confirmDelete || !confirmCancel) {
+    return Promise.resolve(false);
+  }
+
+  if (activeConfirmCleanup) activeConfirmCleanup(false);
+  const requestVersion = ++confirmDialogVersion;
+  confirmMessage.textContent = message;
+  Object.assign(confirmDialog.style, {
+    position: 'fixed',
+    inset: '0',
+    zIndex: '1000',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: '16px',
+    background: 'rgba(17, 17, 17, 0.55)'
+  });
+  confirmDialog.classList.remove('hidden');
+  confirmDialog.hidden = false;
+
+  return new Promise((resolve) => {
+    let settled = false;
+
+    const cleanup = (confirmed) => {
+      if (settled) return;
+      settled = true;
+      confirmDelete.removeEventListener('click', onDelete);
+      confirmCancel.removeEventListener('click', onCancel);
+      confirmDialog.removeEventListener('click', onBackdrop);
+      document.removeEventListener('keydown', onKeydown);
+      if (requestVersion === confirmDialogVersion) {
+        confirmDialog.classList.add('hidden');
+        confirmDialog.hidden = true;
+        confirmDialog.style.display = 'none';
+        activeConfirmCleanup = null;
+      }
+      resolve(confirmed);
+    };
+    const onDelete = () => cleanup(true);
+    const onCancel = () => cleanup(false);
+    const onBackdrop = (event) => {
+      if (event.target === confirmDialog) cleanup(false);
+    };
+    const onKeydown = (event) => {
+      if (event.key === 'Escape') cleanup(false);
+    };
+
+    activeConfirmCleanup = cleanup;
+    confirmDelete.addEventListener('click', onDelete);
+    confirmCancel.addEventListener('click', onCancel);
+    confirmDialog.addEventListener('click', onBackdrop);
+    document.addEventListener('keydown', onKeydown);
+    confirmDelete.focus();
   });
 }
 

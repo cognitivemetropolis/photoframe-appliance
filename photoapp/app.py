@@ -709,9 +709,7 @@ def power(payload: dict) -> dict:
 
 
 @app.delete("/api/photos/{name}")
-def delete_photo(
-    name: str, x_frame_code: Optional[str] = Header(None, alias="X-Frame-Code")
-) -> dict:
+def delete_photo(name: str) -> dict:
     # Validate first so a mistyped name never costs the user a trip to the frame.
     if name.startswith(".") or not FILENAME_RE.match(name):
         raise HTTPException(400, "Invalid path")
@@ -722,9 +720,6 @@ def delete_photo(
         raise HTTPException(400, "Invalid path")
     if not path.is_file():
         raise HTTPException(404, "Not found")
-    if x_frame_code is None:
-        raise HTTPException(403, "code: required")
-    _consume_code("delete", x_frame_code)
     candidate.unlink()
     return {"ok": True, "deleted": name}
 
