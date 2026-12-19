@@ -206,9 +206,9 @@ layout model directly; they need no display and no sensor.
 
 - No internet and no NTP on the frame, so the clock drifts between boots. An RTC would fix
   it; the case would need room for it.
-- Shutdown and restart need the on-frame code, so they cannot be done remotely; photo
-  deletion only asks for a Delete/Cancel confirmation on the page.
-  That is deliberate: the code proves presence at the frame.
+- Shutdown and restart need the on-frame code, so they cannot be done remotely; the code
+  proves presence at the frame. Photo deletion only asks for a Delete/Cancel confirmation on
+  the page.
 - No watchdog on the compositor itself: if labwc dies, the kiosk restarts but nothing
   restarts the session.
 - The labwc panel, cursor and screen blanking are still stock desktop defaults.
