@@ -616,6 +616,8 @@ def list_uploads(limit: int = 50) -> JSONResponse:
 
 @app.get("/files/{filename}")
 def serve_uploaded(filename: str):
+    if filename.startswith("."):
+        raise HTTPException(400, "Invalid path")
     if not FILENAME_RE.match(filename):
         raise HTTPException(400, "Invalid path")
     path = (FINAL_DIR / filename).resolve()

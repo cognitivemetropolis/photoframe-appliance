@@ -97,6 +97,25 @@ def test_file_route_missing_file_is_404(client):
     assert client.get("/files/nope.jpg").status_code == 404
 
 
+def test_file_route_rejects_dotfiles(client, app_module):
+    settings = app_module.FINAL_DIR / ".frame-layout.json"
+    settings.write_text("{}", encoding="utf-8")
+
+    response = client.get("/files/.frame-layout.json")
+
+    assert response.status_code == 400
+
+
+def test_file_route_serves_dotted_photo_names(client, app_module):
+    photo = app_module.FINAL_DIR / "IMG_0001.JPG"
+    photo.write_bytes(b"photo")
+
+    response = client.get("/files/IMG_0001.JPG")
+
+    assert response.status_code == 200
+    assert response.content == b"photo"
+
+
 def test_final_dir_reads_photo_frame_dir(app_module, monkeypatch, tmp_path):
     target = tmp_path / "frame"
     monkeypatch.setenv("PHOTO_FRAME_DIR", str(target))
@@ -153,5 +172,4 @@ def test_heic_conversion_without_output_is_a_400(app_module, tmp_path, monkeypat
 
     assert excinfo.value.status_code == 400
     assert list(target_dir.iterdir()) == []
-
 

@@ -477,16 +477,28 @@ class MosaicApp(QWidget):
         """Update the live image pool when files are added or removed."""
         scanned_files = find_images(self.image_dir)
         files_changed = scanned_files != self.all_image_files
+        layout = read_layout(self.image_dir)
+        layout_changed = self.apply_layout(layout)
+        self.apply_behavior_settings(layout)
+
         if files_changed:
+            old_files = self.all_image_files
+            print(f"Rescan: {len(scanned_files)} image(s) on disk.")
+            self.all_image_files = scanned_files
+
+            grid_changed = layout_changed or self.forced_grid is None
+            if grid_changed:
+                self.configure_grid()
+                if self.forced_grid is None:
+                    self.resize_slots_to_grid()
+
             plan = plan_rescan(
-                self.all_image_files,
+                old_files,
                 scanned_files,
                 self.slot_paths,
                 self.total_cells,
                 random,
             )
-            print(f"Rescan: {len(scanned_files)} image(s) on disk.")
-            self.all_image_files = scanned_files
 
             if not self.all_image_files:
                 print("No images currently available; waiting for new files.")
@@ -495,10 +507,7 @@ class MosaicApp(QWidget):
                 self.show_waiting()
             else:
                 # A frame that started before the first upload has no slot lists yet.
-                if len(self.slots) < self.total_cells:
-                    missing = self.total_cells - len(self.slots)
-                    self.slots.extend([QPixmap()] * missing)
-                    self.slot_paths.extend([None] * missing)
+                self.resize_slots_to_grid()
 
                 for slot_index, path in plan:
                     pixmap = load_cropped_pixmap(
@@ -509,14 +518,12 @@ class MosaicApp(QWidget):
                     self.slot_paths[slot_index] = path
                     self.slots[slot_index] = pixmap
 
-                if plan:
+                if plan or grid_changed:
                     self.draw_mosaic()
 
-        layout = read_layout(self.image_dir)
-        layout_changed = self.apply_layout(layout)
-        self.apply_behavior_settings(layout)
         if layout_changed:
-            self.configure_grid()
+            if not files_changed:
+                self.configure_grid()
             self.fill_initial_slots()
             if self.all_image_files:
                 self.draw_mosaic()
@@ -831,19 +838,42 @@ class MosaicApp(QWidget):
                 self.tile_width,
                 self.tile_height,
             ) = best_grid(
-                self.num_images,
+                self.auto_sizing_image_count(),
                 self.display_size.width(),
                 self.display_size.height(),
                 self.gap,
                 self.min_tile_size,
             )
 
+        auto_note = (
+            f" (auto, {self.auto_sizing_image_count()} photos)"
+            if self.forced_grid is None
+            else ""
+        )
         print(
             "Mosaic grid: "
             f"{self.cols} columns x {self.rows} rows, "
             f"{self.total_cells} cells, "
-            f"{self.tile_width}x{self.tile_height} tiles."
+            f"{self.tile_width}x{self.tile_height} tiles{auto_note}."
         )
+
+    def auto_sizing_image_count(self):
+        """Use the known library size, falling back to the configured count."""
+        return len(self.all_image_files) or self.num_images
+
+    def resize_slots_to_grid(self):
+        """Keep slot assignments exactly aligned with the current grid size."""
+        missing = self.total_cells - len(self.slots)
+        if missing > 0:
+            self.slots.extend(QPixmap() for _ in range(missing))
+        else:
+            del self.slots[self.total_cells :]
+
+        missing = self.total_cells - len(self.slot_paths)
+        if missing > 0:
+            self.slot_paths.extend([None] * missing)
+        else:
+            del self.slot_paths[self.total_cells :]
 
     def fill_initial_slots(self):
         self.slots = []

@@ -215,9 +215,12 @@ for unit in $units; do
     printf '  %s: enabled=%s active=%s\n' "$unit" "$enabled" "$active"
 done
 
-printf '%s\n' 'Listening socket on 8080:'
+unset PHOTO_DROP_PORT
+. /etc/default/photo-frame
+photo_drop_port=${PHOTO_DROP_PORT:-80}
+printf 'Listening socket on %s:\n' "$photo_drop_port"
 if command -v ss >/dev/null 2>&1; then
-    if ! ss -ltn | grep -E '[:.]8080[[:space:]]'; then
+    if ! ss -ltn | grep -E "[:.]${photo_drop_port}[[:space:]]"; then
         printf '%s\n' '  (not listening)'
     fi
 else

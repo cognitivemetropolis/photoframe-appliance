@@ -12,6 +12,7 @@ const progressText = document.getElementById('progressText');
 const status = document.getElementById('status');
 const gallery = document.getElementById('gallery');
 
+let retryQueue = null;
 let objectUrls = [];
 
 function setStatus(msg, cls) {
@@ -25,6 +26,7 @@ function setProgress(pct) {
 }
 
 function resetSelection() {
+  retryQueue = null;
   picker.value = '';
   preview.innerHTML = '';
   objectUrls.forEach(u => URL.revokeObjectURL(u));
@@ -121,7 +123,7 @@ function postOne(file, onUploaded) {
 }
 
 async function upload() {
-  const files = Array.from(picker.files || []);
+  const files = retryQueue || Array.from(picker.files || []);
   if (!files.length) return;
 
   const totalBytes = files.reduce((sum, f) => sum + f.size, 0) || 1;
@@ -149,7 +151,10 @@ async function upload() {
       setStatus(uploaded ? `${where} (${uploaded} already saved)` : where, 'err');
       btn.textContent = uploaded ? 'Upload more' : 'Try again';
       btn.disabled = false;
-      if (uploaded) refreshGallery();
+      if (uploaded) {
+        retryQueue = files.slice(uploaded);
+        refreshGallery();
+      }
       return;
     }
 

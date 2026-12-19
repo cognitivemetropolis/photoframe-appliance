@@ -1,11 +1,50 @@
 """Mosaic logic that must work without a display, a directory, or photos."""
 
+import os
 import random
 from pathlib import Path
 
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
 import pytest
+from PIL import Image
+
+pytest.importorskip("PyQt5.QtWidgets")
+
+from PyQt5.QtCore import QSize
+from PyQt5.QtWidgets import QApplication
 
 from mosaic import best_grid, find_images, grid_for, parse_grid, plan_rescan
+import mosaic
+
+
+_APP = None
+
+
+def make_auto_frame(image_dir, num_images=100):
+    global _APP
+    if QApplication.instance() is None:
+        _APP = QApplication([])
+    return mosaic.MosaicApp(
+        str(image_dir),
+        num_images,
+        QSize(640, 480),
+        20.0,
+        5.0,
+        3,
+        "black",
+        8,
+        20,
+        False,
+        forced_grid=None,
+    )
+
+
+def make_images(image_dir, count):
+    for index in range(count):
+        Image.new("RGB", (40, 30), (10, 20, 30)).save(
+            image_dir / f"photo-{index}.png"
+        )
 
 
 # --- find_images -----------------------------------------------------------
@@ -58,6 +97,30 @@ def test_best_grid_prefers_square_tiles():
     for n in (9, 36, 100):
         _, _, _, tw, th = best_grid(n, 1920, 1080, gap=0, min_tile_size=10)
         assert abs(tw - th) / max(tw, th) < 0.35
+
+
+def test_auto_grid_uses_the_number_of_images_on_disk(tmp_path):
+    make_images(tmp_path, 12)
+
+    frame = make_auto_frame(tmp_path)
+
+    assert frame.auto_sizing_image_count() == 12
+    assert frame.total_cells < 100
+
+
+def test_auto_grid_rescan_refits_and_resizes_slots(tmp_path):
+    make_images(tmp_path, 12)
+    frame = make_auto_frame(tmp_path)
+    for image_path in list(tmp_path.glob("photo-*.png"))[1:]:
+        image_path.unlink()
+
+    frame.rescan_images()
+
+    expected_cells = best_grid(1, 640, 480, gap=8, min_tile_size=20)[2]
+    assert frame.total_cells == expected_cells
+    assert len(frame.slots) == frame.total_cells
+    assert len(frame.slot_paths) == frame.total_cells
+    assert frame.auto_sizing_image_count() == 1
 
 
 # --- plan_rescan -----------------------------------------------------------
@@ -147,4 +210,3 @@ def test_parse_grid_rejects_nonsense():
     for bad in ("2x0", "0x6", "twelve", "2x6x1"):
         with pytest.raises(Exception):
             parse_grid(bad)
-
