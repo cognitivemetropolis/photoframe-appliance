@@ -7,8 +7,8 @@
 
 # Single source of truth for the photo library (SPEC D1): the mosaic owns what is
 # drawn, while the uploader owns what is written to it.
-PHOTO_FRAME_DIR=/home/timpatrick/Pictures
-PHOTO_DROP_UPLOAD_DIR=/home/timpatrick/.cache/photo-drop
+PHOTO_FRAME_DIR=@@HOME@@/Pictures
+PHOTO_DROP_UPLOAD_DIR=@@HOME@@/.cache/photo-drop
 PHOTO_DROP_HOST=0.0.0.0
 # Port 80 is guest-facing because all DNS resolves to the frame; the service user
 # needs the capability granted in its unit file below to bind it.

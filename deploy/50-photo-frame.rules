@@ -10,7 +10,7 @@ polkit.addRule(function(action, subject) {
         "org.freedesktop.login1.reboot-multiple-sessions"
     ];
 
-    if (subject.user === "timpatrick" && allowedActions.indexOf(action.id) !== -1) {
+    if (subject.user === "@@USER@@" && allowedActions.indexOf(action.id) !== -1) {
         return polkit.Result.YES;
     }
 });

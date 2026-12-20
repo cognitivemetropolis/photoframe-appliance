@@ -10,12 +10,62 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 SCRIPT_DIR=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
-REPO_DIR=/home/timpatrick/PhotoFrame
 
 fail()
 {
     printf 'install: %s\n' "$*" >&2
     exit 1
+}
+
+REPO_DIR=$(CDPATH= cd -P "$SCRIPT_DIR/.." 2>/dev/null && pwd) || fail "repository directory is missing: $SCRIPT_DIR/.."
+. "$SCRIPT_DIR/../system/photo-frame-account.sh"
+if ! resolve_photo_frame_account; then
+    fail "$PHOTO_FRAME_ACCOUNT_ERROR"
+fi
+
+[ -d "$REPO_DIR" ] || fail "repository directory is missing: $REPO_DIR"
+[ -x "$REPO_DIR/.venv/bin/python" ] || fail "$REPO_DIR/.venv/bin/python is missing or not executable; create the virtualenv in the repository first."
+
+RENDER_ONLY=0
+if [ "$#" -gt 0 ]; then
+    [ "$#" -eq 2 ] && [ "$1" = '--render-only' ] || fail 'usage: install.sh [--render-only DIR]'
+    RENDER_ONLY=1
+    WORK_DIR=$2
+    mkdir -p "$WORK_DIR" || fail "could not create render directory: $WORK_DIR"
+else
+    WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/photo-frame-install.XXXXXX") || fail 'could not create temporary render directory'
+    trap 'rm -rf "$WORK_DIR"' 0
+    trap 'exit 1' HUP INT TERM
+fi
+
+escape_sed_replacement()
+{
+    printf '%s' "$1" | sed 's/[\\&|]/\\&/g'
+}
+
+render_file()
+{
+    source_file=$1
+    target_file=$2
+
+    [ -f "$source_file" ] || fail "required source file is missing: $source_file"
+    mkdir -p "$(dirname "$target_file")" || fail "could not create directory: $(dirname "$target_file")"
+    sed \
+        -e "s|@@USER@@|$(escape_sed_replacement "$PHOTO_FRAME_USER")|g" \
+        -e "s|@@HOME@@|$(escape_sed_replacement "$PHOTO_FRAME_HOME")|g" \
+        -e "s|@@REPO@@|$(escape_sed_replacement "$REPO_DIR")|g" \
+        "$source_file" > "$target_file" || fail "could not render $source_file"
+}
+
+render_managed_files()
+{
+    render_file "$SCRIPT_DIR/photo-frame.default" "$WORK_DIR/etc/default/photo-frame"
+    render_file "$SCRIPT_DIR/99-photo-frame.conf" "$WORK_DIR/etc/systemd/journald.conf.d/99-photo-frame.conf"
+    render_file "$SCRIPT_DIR/photo-drop.service" "$WORK_DIR/etc/systemd/system/photo-drop.service"
+    render_file "$SCRIPT_DIR/photo-mosaic.service" "$WORK_DIR/etc/systemd/system/photo-mosaic.service"
+    render_file "$SCRIPT_DIR/photo-pir.service" "$WORK_DIR/etc/systemd/system/photo-pir.service"
+    render_file "$SCRIPT_DIR/50-photo-frame.rules" "$WORK_DIR/etc/polkit-1/rules.d/50-photo-frame.rules"
+    render_file "$SCRIPT_DIR/photo-pir.logrotate" "$WORK_DIR/etc/logrotate.d/photo-pir"
 }
 
 install_file()
@@ -28,6 +78,11 @@ install_file()
     mkdir -p "$target_dir" || fail "could not create directory: $target_dir"
     if [ -f "$target_file" ] || [ -L "$target_file" ]; then
         if ! cmp -s "$source_file" "$target_file"; then
+            case "$target_file" in
+                /etc/systemd/system/*.service)
+                    systemctl stop "${target_file##*/}" >/dev/null 2>&1 || :
+                    ;;
+            esac
             cp -p "$target_file" "$target_file.bak" || fail "could not back up $target_file"
             cp "$source_file" "$target_file" || fail "could not replace $target_file"
             printf 'Updated %s (previous version saved as %s.bak)\n' "$target_file" "$target_file"
@@ -40,18 +95,21 @@ install_file()
     fi
 }
 
-for source_file in \
-    "$SCRIPT_DIR/photo-frame.default" \
-    "$SCRIPT_DIR/99-photo-frame.conf" \
-    "$SCRIPT_DIR/photo-drop.service" \
-    "$SCRIPT_DIR/photo-mosaic.service" \
-    "$SCRIPT_DIR/photo-pir.service" \
-    "$SCRIPT_DIR/50-photo-frame.rules"
-do
-    [ -f "$source_file" ] || fail "required source file is missing: $source_file"
-done
-
-[ -x /home/timpatrick/PhotoFrame/.venv/bin/python ] || fail '/home/timpatrick/PhotoFrame/.venv/bin/python is missing or not executable; create the virtualenv in the repository first.'
+render_managed_files
+if [ "$RENDER_ONLY" -eq 1 ]; then
+    for output_file in \
+        "$WORK_DIR/etc/default/photo-frame" \
+        "$WORK_DIR/etc/systemd/journald.conf.d/99-photo-frame.conf" \
+        "$WORK_DIR/etc/systemd/system/photo-drop.service" \
+        "$WORK_DIR/etc/systemd/system/photo-mosaic.service" \
+        "$WORK_DIR/etc/systemd/system/photo-pir.service" \
+        "$WORK_DIR/etc/polkit-1/rules.d/50-photo-frame.rules" \
+        "$WORK_DIR/etc/logrotate.d/photo-pir"
+    do
+        printf 'Rendered %s\n' "$output_file"
+    done
+    exit 0
+fi
 
 if "$REPO_DIR/.venv/bin/python" -c 'import qrcode' >/dev/null 2>&1; then
     printf '%s\n' 'install: qrcode is already present.'
@@ -62,12 +120,12 @@ else
     printf '%s\n' 'install: installed qrcode from the offline wheel.'
 fi
 
-install_file "$SCRIPT_DIR/photo-frame.default" /etc/default/photo-frame
-install_file "$SCRIPT_DIR/99-photo-frame.conf" /etc/systemd/journald.conf.d/99-photo-frame.conf
-install_file "$SCRIPT_DIR/photo-drop.service" /etc/systemd/system/photo-drop.service
-install_file "$SCRIPT_DIR/photo-mosaic.service" /etc/systemd/system/photo-mosaic.service
-install_file "$SCRIPT_DIR/photo-pir.service" /etc/systemd/system/photo-pir.service
-install_file "$SCRIPT_DIR/50-photo-frame.rules" /etc/polkit-1/rules.d/50-photo-frame.rules
+install_file "$WORK_DIR/etc/default/photo-frame" /etc/default/photo-frame
+install_file "$WORK_DIR/etc/systemd/journald.conf.d/99-photo-frame.conf" /etc/systemd/journald.conf.d/99-photo-frame.conf
+install_file "$WORK_DIR/etc/systemd/system/photo-drop.service" /etc/systemd/system/photo-drop.service
+install_file "$WORK_DIR/etc/systemd/system/photo-mosaic.service" /etc/systemd/system/photo-mosaic.service
+install_file "$WORK_DIR/etc/systemd/system/photo-pir.service" /etc/systemd/system/photo-pir.service
+install_file "$WORK_DIR/etc/polkit-1/rules.d/50-photo-frame.rules" /etc/polkit-1/rules.d/50-photo-frame.rules
 
 if ! ap_psk=$(nmcli --show-secrets -g 802-11-wireless-security.psk connection show photoframe-ap 2>/dev/null) || [ -z "$ap_psk" ]; then
     printf '%s\n' 'install: NetworkManager profile photoframe-ap has no password; QR will show text only (kiosk degrades).' >&2
@@ -75,7 +133,7 @@ else
     ap_psk_file=/etc/photo-frame/ap.psk
     mkdir -p /etc/photo-frame || fail 'could not create directory: /etc/photo-frame'
     if [ -f "$ap_psk_file" ] && existing_ap_psk=$(cat "$ap_psk_file") && [ "$existing_ap_psk" = "$ap_psk" ]; then
-        chown root:timpatrick "$ap_psk_file" || fail 'could not set owner on /etc/photo-frame/ap.psk'
+        chown "root:$PHOTO_FRAME_USER" "$ap_psk_file" || fail 'could not set owner on /etc/photo-frame/ap.psk'
         chmod 0640 "$ap_psk_file" || fail 'could not set permissions on /etc/photo-frame/ap.psk'
         printf '%s\n' 'install: access-point password is already current.'
     else
@@ -84,7 +142,7 @@ else
             rm -f "$ap_psk_tmp"
             fail 'could not write /etc/photo-frame/ap.psk'
         fi
-        if ! chown root:timpatrick "$ap_psk_tmp"; then
+        if ! chown "root:$PHOTO_FRAME_USER" "$ap_psk_tmp"; then
             rm -f "$ap_psk_tmp"
             fail 'could not set owner on /etc/photo-frame/ap.psk'
         fi
@@ -109,30 +167,17 @@ fi
 systemctl restart systemd-journald || fail 'could not restart systemd-journald'
 
 for appliance_dir in \
-    /home/timpatrick/Pictures \
-    /home/timpatrick/.cache/photo-drop \
-    /home/timpatrick/PhotoFrame/logs
+    "$PHOTO_FRAME_HOME/Pictures" \
+    "$PHOTO_FRAME_HOME/.cache/photo-drop" \
+    "$REPO_DIR/logs"
 do
     mkdir -p "$appliance_dir" || fail "could not create directory: $appliance_dir"
-    chown timpatrick:timpatrick "$appliance_dir" || fail "could not set owner on $appliance_dir"
+    chown "$PHOTO_FRAME_USER:$PHOTO_FRAME_USER" "$appliance_dir" || fail "could not set owner on $appliance_dir"
 done
 
-logrotate_tmp=${TMPDIR:-/tmp}/photo-pir.$$.tmp
-trap 'rm -f "$logrotate_tmp"' 0
-trap 'exit 1' HUP INT TERM
-printf '%s\n' \
-    '/home/timpatrick/PhotoFrame/logs/pir-events.jsonl {' \
-    '    weekly' \
-    '    rotate 8' \
-    '    compress' \
-    '    copytruncate' \
-    '    su timpatrick timpatrick' \
-    '}' > "$logrotate_tmp" || fail 'could not write logrotate configuration'
-install_file "$logrotate_tmp" /etc/logrotate.d/photo-pir
+install_file "$WORK_DIR/etc/logrotate.d/photo-pir" /etc/logrotate.d/photo-pir
 chown root:root /etc/logrotate.d/photo-pir || fail 'could not set owner on /etc/logrotate.d/photo-pir'
 chmod 0644 /etc/logrotate.d/photo-pir || fail 'could not set permissions on /etc/logrotate.d/photo-pir'
-rm -f "$logrotate_tmp"
-trap - 0 HUP INT TERM
 
 systemctl daemon-reload || fail 'systemctl daemon-reload failed'
 # An imaged card may carry the previous names; two units drawing the same kiosk

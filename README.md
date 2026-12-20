@@ -46,7 +46,7 @@ Also needed: an HDMI panel (1920x1080 preferred; the mosaic adapts to whatever i
 the **STHS34PF80** presence sensor on I2C bus 1 at `0x5A` (optional at runtime — without
 it the frame still uploads and shows photos, it just never sleeps or wakes), and
 **Raspberry Pi OS 64-bit Desktop, Debian 13 (trixie)** with the Wayland `rpd-labwc`
-session and the user `timpatrick`.
+session, running under an account of your choosing.
 
 ## Repository layout
 
@@ -84,7 +84,7 @@ and no duplicate to drift.
 
 | Document | Use it for |
 |---|---|
-| `docs/BUILD-SECOND-UNIT.md` | **building another frame**, start to finish, in the safe order |
+| `docs/BUILD-A-FRAME.md` | **building a frame from scratch**, start to finish, in the safe order |
 | `docs/DEPLOY.md` | operating this frame: network, units, settings, logs, recovery |
 | `docs/LESSONS.md` | why things are the way they are — the failures and the rules they produced |
 | `SPEC.md` | the contract: decisions, interfaces, what was deliberately left out |
@@ -92,15 +92,15 @@ and no duplicate to drift.
 | `docs/datasheets/` | the sensor references the presence work is based on |
 | `docs/legacy/` | the pre-appliance install script, kept for history only |
 
-## Building a unit
+## Building a frame
 
 The order matters, because activating the access point destroys the network connection
-you are working over. Full detail and the traps in `docs/BUILD-SECOND-UNIT.md`; the shape
+you are working over. Full detail and the traps in `docs/BUILD-A-FRAME.md`; the shape
 is:
 
 ```bash
-# 1. image the card (Raspberry Pi OS Desktop 64-bit trixie, user timpatrick, SSH on)
-# 2. put this repository at /home/timpatrick/PhotoFrame  (needs internet for apt/pip)
+# 1. image the card (Raspberry Pi OS Desktop 64-bit trixie, your own account, SSH on)
+# 2. put this repository at ~/PhotoFrame  (needs internet for apt/pip)
 cd ~/PhotoFrame
 sudo PHOTO_TIMEZONE=America/Denver ./system/provision-os.sh   # OS + venv + units
 sudo ./system/setup-access-point.sh                           # configure the AP only
@@ -127,7 +127,7 @@ Each unit generates its own wifi password unless `PHOTO_AP_PSK` is passed to
 | `~/.cache/photo-drop` | staging for uploads in flight; swept at startup |
 | `~/.cache/photo-frame/` | `display-code.json` (four-digit code) and `network-qr.json` (guest QR request). No HTTP route serves this directory |
 | `/etc/default/photo-frame` | paths and port shared by all three units |
-| `/etc/photo-frame/ap.psk` | the access-point password, `root:timpatrick` 0640, so the kiosk can build the QR |
+| `/etc/photo-frame/ap.psk` | the access-point password, `root:<your-user>` 0640, so the kiosk can build the QR |
 | `~/PhotoFrame/logs/pir-events.jsonl` | presence and gesture history, rotated weekly |
 
 ## Using it
@@ -186,7 +186,7 @@ journalctl --list-boots
 sudo systemctl restart photo-drop
 ```
 
-The frame is reachable only by joining its access point, then `ssh timpatrick@192.168.50.1`.
+The frame is reachable only by joining its access point, then `ssh <your-user>@192.168.50.1`.
 Configuration is one file, `/etc/default/photo-frame`, sourced by all three units. The units
 are enabled, so an unattended reboot brings the whole appliance back — tested by actually
 rebooting rather than assumed.

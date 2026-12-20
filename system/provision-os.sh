@@ -12,15 +12,22 @@ fi
 
 SCRIPT_DIR=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
 REPO_DIR=$(CDPATH= cd -P "$SCRIPT_DIR/.." && pwd)
-APPLIANCE_USER=timpatrick
-VENV_DIR=$REPO_DIR/.venv
-PHOTO_TIMEZONE=${PHOTO_TIMEZONE:-America/Denver}
 
 fail()
 {
     printf 'provision-os: %s\n' "$*" >&2
     exit 1
 }
+
+. "$SCRIPT_DIR/photo-frame-account.sh"
+if ! resolve_photo_frame_account; then
+    fail "$PHOTO_FRAME_ACCOUNT_ERROR"
+fi
+APPLIANCE_USER=$PHOTO_FRAME_USER
+VENV_DIR=$REPO_DIR/.venv
+PHOTO_TIMEZONE=${PHOTO_TIMEZONE:-America/Denver}
+
+[ -d "$REPO_DIR" ] || fail "repository directory is missing: $REPO_DIR"
 
 sensor_answers()
 {
@@ -164,7 +171,7 @@ chown -R "$APPLIANCE_USER:$APPLIANCE_USER" "$VENV_DIR" || fail "could not restor
 # Stage 6: handover to the existing systemd installer
 printf '\n%s\n' '== Stage 6/6: systemd handover =='
 cd "$REPO_DIR" || fail "could not enter repository: $REPO_DIR"
-if sudo ./deploy/install.sh; then
+if sudo env PHOTO_FRAME_USER="$APPLIANCE_USER" ./deploy/install.sh; then
     installer_status=0
 else
     installer_status=$?

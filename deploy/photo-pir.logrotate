@@ -1,0 +1,7 @@
+@@REPO@@/logs/pir-events.jsonl {
+    weekly
+    rotate 8
+    compress
+    copytruncate
+    su @@USER@@ @@USER@@
+}

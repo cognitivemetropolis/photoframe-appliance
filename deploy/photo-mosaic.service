@@ -1,6 +1,6 @@
 [Unit]
 Description=Photo frame mosaic kiosk
-Documentation=file:/home/timpatrick/PhotoFrame/docs/LAN-Photo-Upload-Architecture.md
+Documentation=file:@@REPO@@/docs/LAN-Photo-Upload-Architecture.md
 # Keep this a system unit, but run it as the desktop user: it is managed in one
 # place with the appliance services, survives desktop-session restarts, and has
 # the same journal metadata as the other two units.
@@ -8,9 +8,9 @@ After=photo-drop.service
 
 [Service]
 Type=simple
-User=timpatrick
-Group=timpatrick
-WorkingDirectory=/home/timpatrick/PhotoFrame
+User=@@USER@@
+Group=@@USER@@
+WorkingDirectory=@@REPO@@
 EnvironmentFile=/etc/default/photo-frame
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=WAYLAND_DISPLAY=wayland-0
@@ -20,7 +20,7 @@ Environment=PYTHONUNBUFFERED=1
 # Ordering this unit after the target that pulls it in creates a cycle, so the
 # socket wait is the dependency, not an After= on the target.
 ExecStartPre=/bin/sh -c 'attempt=0; while [ "$$attempt" -lt 60 ]; do if [ -S /run/user/1000/wayland-0 ] && wlr-randr | /usr/bin/grep -q "Enabled: yes"; then exit 0; fi; /usr/bin/sleep 1; attempt=$$((attempt + 1)); done; if [ -S /run/user/1000/wayland-0 ] && wlr-randr | /usr/bin/grep -q "Enabled: yes"; then exit 0; fi; if [ -S /run/user/1000/wayland-0 ]; then printf "%s\n" "No enabled output appeared within 60 seconds; starting on the synthetic screen and re-attaching when an output returns." >&2; exit 0; fi; exit 1'
-ExecStart=/home/timpatrick/PhotoFrame/.venv/bin/python /home/timpatrick/PhotoFrame/mosaic/mosaic.py ${PHOTO_FRAME_DIR}
+ExecStart=@@REPO@@/.venv/bin/python @@REPO@@/mosaic/mosaic.py ${PHOTO_FRAME_DIR}
 # An empty photo directory is a waiting panel, not a crash (SPEC D3), so always
 # restart: the process must keep running as photos arrive or after a real exit.
 Restart=always

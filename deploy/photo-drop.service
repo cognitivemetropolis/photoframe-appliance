@@ -1,6 +1,6 @@
 [Unit]
 Description=LAN Photo Drop
-Documentation=file:/home/timpatrick/PhotoFrame/docs/LAN-Photo-Upload-Architecture.md
+Documentation=file:@@REPO@@/docs/LAN-Photo-Upload-Architecture.md
 After=network-online.target
 Wants=network-online.target
 
@@ -8,16 +8,16 @@ Wants=network-online.target
 Type=simple
 # Keep the uploader and photo library owned by the appliance's logged-in user;
 # the desktop frame and uploader must be able to share files in Pictures.
-User=timpatrick
-Group=timpatrick
+User=@@USER@@
+Group=@@USER@@
 # The application and its virtualenv are deployed together in the repository;
 # this appliance does not install the application under /opt.
-WorkingDirectory=/home/timpatrick/PhotoFrame
+WorkingDirectory=@@REPO@@
 EnvironmentFile=/etc/default/photo-frame
 # Explicit CLI paths keep staging and the shared photo library aligned with the
 # appliance configuration instead of silently falling back to other directories.
-ExecStart=/home/timpatrick/PhotoFrame/.venv/bin/python \
-          /home/timpatrick/PhotoFrame/photoapp/app.py \
+ExecStart=@@REPO@@/.venv/bin/python \
+          @@REPO@@/photoapp/app.py \
           --host ${PHOTO_DROP_HOST} --port ${PHOTO_DROP_PORT} \
           --upload-dir ${PHOTO_DROP_UPLOAD_DIR} \
           --final-dir ${PHOTO_FRAME_DIR}
@@ -45,7 +45,7 @@ AmbientCapabilities=CAP_NET_BIND_SERVICE
 # The photo library and upload staging directory intentionally live in the
 # service user's home, so allow those exact paths while keeping the rest read-only.
 ProtectHome=false
-ReadWritePaths=/home/timpatrick/Pictures /home/timpatrick/.cache/photo-drop
+ReadWritePaths=@@HOME@@/Pictures @@HOME@@/.cache/photo-drop
 
 [Install]
 WantedBy=multi-user.target
