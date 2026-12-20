@@ -1,6 +1,7 @@
 """PhotoApp behaviour, exercised through the real HTTP surface."""
 
 import importlib.util
+import os
 from pathlib import Path
 
 import pytest
@@ -84,6 +85,57 @@ def test_gallery_ignores_non_image_files(client, app_module):
     assert image.is_file()
     listing = client.get("/uploads").json()["uploads"]
     assert [item["filename"] for item in listing] == ["kept.png"]
+
+
+def _make_gallery_photos(directory, count):
+    for index in range(count):
+        photo = directory / f"photo-{index:03}.jpg"
+        photo.write_bytes(b"photo")
+        photo_stat_time = index + 1
+        os.utime(photo, (photo_stat_time, photo_stat_time))
+
+
+def test_gallery_first_page_has_40_items_and_full_total(client, app_module):
+    _make_gallery_photos(app_module.FINAL_DIR, 85)
+
+    response = client.get("/uploads?limit=40&offset=0")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["uploads"]) == 40
+    assert body["total"] == 85
+    assert body["offset"] == 0
+    assert body["limit"] == 40
+
+
+def test_gallery_second_page_has_distinct_items(client, app_module):
+    _make_gallery_photos(app_module.FINAL_DIR, 85)
+
+    first_page = client.get("/uploads?limit=40&offset=0").json()
+    second_page = client.get("/uploads?limit=40&offset=40").json()
+    first_names = {item["filename"] for item in first_page["uploads"]}
+    second_names = {item["filename"] for item in second_page["uploads"]}
+
+    assert len(second_page["uploads"]) == 40
+    assert first_names.isdisjoint(second_names)
+    assert len(first_names) + len(second_names) == 80
+    assert first_page["total"] == second_page["total"] == 85
+    assert second_page["offset"] == 40
+    assert second_page["limit"] == 40
+
+
+def test_gallery_offset_past_end_returns_empty_page(client, app_module):
+    _make_gallery_photos(app_module.FINAL_DIR, 5)
+
+    response = client.get("/uploads?limit=40&offset=40")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "uploads": [],
+        "total": 5,
+        "offset": 40,
+        "limit": 40,
+    }
 
 
 def test_file_route_blocks_path_traversal(client, app_module):
@@ -172,4 +224,3 @@ def test_heic_conversion_without_output_is_a_400(app_module, tmp_path, monkeypat
 
     assert excinfo.value.status_code == 400
     assert list(target_dir.iterdir()) == []
-

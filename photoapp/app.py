@@ -582,26 +582,29 @@ def root() -> HTMLResponse:
 
 
 @app.get("/uploads")
-def list_uploads(limit: int = 50) -> JSONResponse:
+def list_uploads(limit: int = 40, offset: int = 0) -> JSONResponse:
     if limit < 1:
         limit = 1
     if limit > 500:
         limit = 500
+    offset = max(0, offset)
 
     items: list[dict] = []
+    total = 0
     if FINAL_DIR.exists():
         files = sorted(
             FINAL_DIR.iterdir(),
             key=lambda path: path.stat().st_mtime,
             reverse=True,
         )
-        for f in files:
-            if not f.is_file():
-                continue
-            if f.name.startswith("."):
-                continue
-            if f.suffix.lower() not in SUPPORTED_IMAGE_SUFFIXES:
-                continue
+        displayable = [
+            f for f in files
+            if f.is_file()
+            and not f.name.startswith(".")
+            and f.suffix.lower() in SUPPORTED_IMAGE_SUFFIXES
+        ]
+        total = len(displayable)
+        for f in displayable[offset : offset + limit]:
             st = f.stat()
             items.append({
                 "filename": f.name,
@@ -609,9 +612,12 @@ def list_uploads(limit: int = 50) -> JSONResponse:
                 "size": st.st_size,
                 "modified": int(st.st_mtime),
             })
-            if len(items) >= limit:
-                break
-    return JSONResponse({"uploads": items})
+    return JSONResponse({
+        "uploads": items,
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+    })
 
 
 @app.get("/files/{filename}")

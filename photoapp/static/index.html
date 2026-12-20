@@ -41,6 +41,11 @@
     <h2>Photos</h2>
     <p class="hint">Everything currently in the frame's photo directory, newest first.</p>
     <div id="gallery" class="gallery gallery-manage"></div>
+    <div class="gallery-pager" aria-label="Gallery pages" style="display:flex; align-items:center; gap:8px; margin-top:12px">
+      <button id="galleryNewer" type="button" class="button-secondary" style="width:auto; flex:1" disabled>Newer</button>
+      <p id="galleryPageLabel" class="hint" aria-live="polite" style="margin:0; flex:1"></p>
+      <button id="galleryOlder" type="button" class="button-secondary" style="width:auto; flex:1" disabled>Older</button>
+    </div>
     <p id="photoStatus" class="status"></p>
   </section>
 
@@ -112,6 +117,6 @@
     <button id="confirmCancel" type="button">Cancel</button>
   </div>
 </div>
-<script src="/static/app.js?v=7"></script>
+<script src="/static/app.js?v=9"></script>
 </body>
 </html>

@@ -1,5 +1,6 @@
 const MAX_FILES = 20;
 const MAX_TOTAL_BYTES = 500 * 1024 * 1024;
+const GALLERY_PAGE_SIZE = 40;
 
 const picker = document.getElementById('picker');
 const pickerHint = document.getElementById('pickerHint');
@@ -11,9 +12,14 @@ const progressFill = document.getElementById('progressFill');
 const progressText = document.getElementById('progressText');
 const status = document.getElementById('status');
 const gallery = document.getElementById('gallery');
+const galleryNewer = document.getElementById('galleryNewer');
+const galleryOlder = document.getElementById('galleryOlder');
+const galleryPageLabel = document.getElementById('galleryPageLabel');
 
 let retryQueue = null;
 let objectUrls = [];
+let galleryOffset = 0;
+let galleryRequestId = 0;
 
 function setStatus(msg, cls) {
   status.textContent = msg;
@@ -169,15 +175,40 @@ async function upload() {
   refreshGallery();
 }
 
-async function refreshGallery() {
+async function refreshGallery(options = {}) {
   const photosSection = document.getElementById('section-photos');
   if (!gallery || !photosSection || !photosSection.classList.contains('is-active')) return;
 
   try {
-    const r = await fetch('/uploads?limit=40', { cache: 'no-store' });
+    const requestId = ++galleryRequestId;
+    const r = await fetch(
+      `/uploads?limit=${GALLERY_PAGE_SIZE}&offset=${galleryOffset}`,
+      { cache: 'no-store' }
+    );
     if (!r.ok) return;
     const data = await r.json();
+    if (requestId !== galleryRequestId) return;
     const items = data.uploads || [];
+    const total = Number(data.total) || 0;
+
+    if (options.afterDelete && !items.length && galleryOffset > 0) {
+      galleryOffset = Math.max(0, galleryOffset - GALLERY_PAGE_SIZE);
+      return refreshGallery();
+    }
+    if (galleryOffset >= total && galleryOffset > 0) {
+      galleryOffset = total > 0
+        ? Math.floor((total - 1) / GALLERY_PAGE_SIZE) * GALLERY_PAGE_SIZE
+        : 0;
+      return refreshGallery();
+    }
+
+    const first = items.length ? galleryOffset + 1 : 0;
+    const last = Math.min(galleryOffset + items.length, total);
+    if (galleryPageLabel) {
+      galleryPageLabel.textContent = total ? `${first}–${last} of ${total}` : '0 of 0';
+    }
+    if (galleryNewer) galleryNewer.disabled = galleryOffset === 0;
+    if (galleryOlder) galleryOlder.disabled = galleryOffset + items.length >= total;
 
     gallery.innerHTML = '';
     if (!items.length) {
@@ -216,13 +247,7 @@ async function refreshGallery() {
             throw new Error(await responseDetail(response, `Delete failed (${response.status})`));
           }
 
-          if (card.parentNode) card.parentNode.removeChild(card);
-          if (!gallery.children.length) {
-            const empty = document.createElement('p');
-            empty.className = 'empty';
-            empty.textContent = 'No uploads yet.';
-            gallery.appendChild(empty);
-          }
+          await refreshGallery({ afterDelete: true });
           setElementStatus('photoStatus', `${u.filename} deleted`, 'ok');
         } catch (e) {
           setElementStatus('photoStatus', e.message || 'Delete failed', 'err');
@@ -234,6 +259,21 @@ async function refreshGallery() {
   } catch (e) {
     console.error('Gallery refresh failed', e);
   }
+}
+
+if (galleryNewer) {
+  galleryNewer.addEventListener('click', () => {
+    if (galleryOffset === 0) return;
+    galleryOffset = Math.max(0, galleryOffset - GALLERY_PAGE_SIZE);
+    refreshGallery();
+  });
+}
+
+if (galleryOlder) {
+  galleryOlder.addEventListener('click', () => {
+    galleryOffset += GALLERY_PAGE_SIZE;
+    refreshGallery();
+  });
 }
 
 refreshGallery();
