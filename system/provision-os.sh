@@ -50,12 +50,14 @@ fi
 
 # Stage 1: packages
 # Install packages by name so apt failures identify the item that needs attention.
+# qtwayland5 provides the Qt Wayland platform plugin; without it photo-mosaic crash-loops.
 printf '\n%s\n' '== Stage 1/6: packages =='
 apt-get update || fail 'apt-get update failed.'
 
 for package in \
     python3-venv \
     python3-pyqt5 \
+    qtwayland5 \
     grim \
     wlr-randr \
     i2c-tools \
@@ -181,6 +183,7 @@ fi
 # with the sensor so this provisioning run ends with one complete verification.
 printf '\n%s\n' '== Verification =='
 units_failed=0
+wayland_failed=0
 for unit in photo-drop photo-mosaic photo-pir; do
     if unit_status=$(systemctl is-active "$unit" 2>&1); then
         :
@@ -189,6 +192,52 @@ for unit in photo-drop photo-mosaic photo-pir; do
     fi
     printf '  %s: %s\n' "$unit" "$unit_status"
 done
+
+qt_platforms_dir=
+if qt_plugins_dir=$("$VENV_DIR/bin/python" -c 'from PyQt5.QtCore import QLibraryInfo; print(QLibraryInfo.location(QLibraryInfo.PluginsPath))' 2>/dev/null) && [ -n "$qt_plugins_dir" ]; then
+    qt_platforms_dir=$qt_plugins_dir/platforms
+    printf '  Qt platform plugin directory (Qt): %s\n' "$qt_platforms_dir"
+    if [ ! -d "$qt_platforms_dir" ]; then
+        printf '%s\n' '  Qt platform plugin directory is unavailable; checking system fallback.'
+        qt_platforms_dir=
+    fi
+else
+    printf '%s\n' '  Qt plugin path query failed; checking system fallback.'
+fi
+
+wayland_directory_found=0
+wayland_plugin_found=0
+if [ -n "$qt_platforms_dir" ]; then
+    wayland_directory_found=1
+    for plugin in "$qt_platforms_dir"/libqwayland*.so; do
+        if [ -f "$plugin" ]; then
+            wayland_plugin_found=1
+            break
+        fi
+    done
+else
+    for candidate_dir in /usr/lib/*/qt5/plugins/platforms; do
+        [ -d "$candidate_dir" ] || continue
+        wayland_directory_found=1
+        printf '  Qt platform plugin directory (system fallback): %s\n' "$candidate_dir"
+        for plugin in "$candidate_dir"/libqwayland*.so; do
+            if [ -f "$plugin" ]; then
+                wayland_plugin_found=1
+                break
+            fi
+        done
+    done
+fi
+
+if [ "$wayland_directory_found" -eq 0 ]; then
+    printf '%s\n' '  Qt Wayland plugin: no Qt5 platforms directory could be found; install qtwayland5.'
+    wayland_failed=1
+elif [ "$wayland_plugin_found" -eq 0 ]; then
+    printf '%s\n' '  Qt Wayland plugin: missing; install qtwayland5.'
+    wayland_failed=1
+else
+    printf '%s\n' '  Qt Wayland plugin: found.'
+fi
 
 # The uploader now listens on port 80; guests do not specify a port when uploading.
 if command -v ss >/dev/null 2>&1; then
@@ -226,5 +275,6 @@ else
 fi
 
 [ "$units_failed" -eq 0 ] || exit 1
+[ "$wayland_failed" -eq 0 ] || exit 1
 [ "$installer_status" -eq 0 ] || exit "$installer_status"
 exit 0
