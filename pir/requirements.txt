@@ -1,2 +1,4 @@
 adafruit-blinka
 adafruit-circuitpython-sths34pf80
+# Blinka checks gpiod at runtime; an older version makes photo-pir abort at import.
+gpiod>=2.2.2,<3

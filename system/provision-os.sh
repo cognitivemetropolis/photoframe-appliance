@@ -184,6 +184,7 @@ fi
 printf '\n%s\n' '== Verification =='
 units_failed=0
 wayland_failed=0
+sensor_import_failed=0
 for unit in photo-drop photo-mosaic photo-pir; do
     if unit_status=$(systemctl is-active "$unit" 2>&1); then
         :
@@ -192,6 +193,14 @@ for unit in photo-drop photo-mosaic photo-pir; do
     fi
     printf '  %s: %s\n' "$unit" "$unit_status"
 done
+
+if "$VENV_DIR/bin/python" -c 'import board, adafruit_sths34pf80' >/dev/null 2>&1; then
+    printf '%s\n' '  Sensor stack import: passed.'
+else
+    printf '%s\n' '  Sensor stack import: FAILED (likely gpiod/Blinka version mismatch).' >&2
+    printf '  Fix with: %s -m pip install --upgrade "gpiod>=2.2.2,<3"\n' "$VENV_DIR/bin/python" >&2
+    sensor_import_failed=1
+fi
 
 qt_platforms_dir=
 if qt_plugins_dir=$("$VENV_DIR/bin/python" -c 'from PyQt5.QtCore import QLibraryInfo; print(QLibraryInfo.location(QLibraryInfo.PluginsPath))' 2>/dev/null) && [ -n "$qt_plugins_dir" ]; then
@@ -276,5 +285,6 @@ fi
 
 [ "$units_failed" -eq 0 ] || exit 1
 [ "$wayland_failed" -eq 0 ] || exit 1
+[ "$sensor_import_failed" -eq 0 ] || exit 1
 [ "$installer_status" -eq 0 ] || exit "$installer_status"
 exit 0

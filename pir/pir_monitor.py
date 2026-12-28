@@ -229,8 +229,13 @@ def sensitivity_log_line(
     else:
         presence_text = str(presence_threshold)
         motion_text = str(motion_threshold)
-        abs_text = "on"
-        comp_text = "on"
+        algo_config = readbacks.get("algo_config")
+        if algo_config is None:
+            abs_text = "unknown"
+            comp_text = "unknown"
+        else:
+            abs_text = "on" if algo_config & SEL_ABS else "off"
+            comp_text = "on" if algo_config & COMP_TYPE else "off"
 
     if any(value is None for value in readbacks.values()):
         register_text = " readback=unavailable"
