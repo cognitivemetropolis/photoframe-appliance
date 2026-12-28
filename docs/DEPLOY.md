@@ -163,6 +163,18 @@ side of zero:
 | `maximum` | 80 | on | most sensitive; nearer the noise floor, more false wakes |
 | `off` | — | — | no display control at all |
 
+**Which to choose:** `high` is the everyday setting and the one to use unless you have a
+reason not to — it catches a walker at ten feet in about a tenth of a second. `normal` is
+one-sided (only positive swings), so a person approaching is largely invisible to it; it is
+quieter but noticeably deafer. `maximum` will wake on distant movement and on more thermal
+noise, so expect more false wakes.
+
+**Expect the occasional five-minute wake with nobody there.** The sensor's presence flag is
+latched by the chip, and the die temperature moving with the house heating can hold it over the
+trip point. The monitor notices and re-anchors the compensation after five minutes, which
+clears it, so the panel lights briefly and then sleeps. That is the recovery working, not a
+fault; it was previously hours-long or permanent.
+
 Two registers are deliberately never written. `GAIN` in `CTRL0` is left at default:
 "wide mode" is a gain **reduction by 8** for this part, and the embedded presence and
 motion algorithms are unavailable in that mode, so enabling it silences detection.
@@ -198,6 +210,28 @@ restore an output the compositor disabled when the monitor dropped its link, the
 `wlopm --on`. Do not use bare `wlr-randr --off` for sleep — it removes the output
 rather than blanking it, and the kiosk ends up drawing into a headless `NOOP`
 output while the screen stays dark.
+
+**There is no internet on the frame once it is an access point**, so anything that needs PyPI
+has to happen while it is still a wifi client — or by copying wheels across: `pip download
+"<package>" -d wheels` on a machine with internet, copy that directory over, then
+`.venv/bin/python -m pip install --no-index --find-links wheels "<package>"`. `install.sh`
+itself needs no network.
+
+## Display, TVs, and CEC
+
+The frame blanks the panel with DPMS (`wlopm --off`) and wakes it with a two-step
+`wlr-randr --on` followed by `wlopm --on`. It never sends HDMI-CEC commands, so whether a
+display comes back is decided by the display:
+
+- **Computer monitors** wake on the returning signal. This is the tested case.
+- **Most televisions** also wake when the signal returns, but some stay in standby until they
+  are switched on with their own remote or their CEC setting ("BRAVIA Sync", "Anynet+",
+  "Simplink") is enabled in the TV's menu.
+- A television that switched *itself* off — its own no-activity or no-signal timer — is not
+  something the frame can prevent or undo.
+
+If the picture does not return when someone walks in, but the journal shows `display_wake`,
+the frame did its part and the display is the thing to look at.
 
 ## Protected actions and the on-frame code
 

@@ -110,9 +110,11 @@ sudo ./deploy/install.sh                                      # writes ap.psk fo
 ```
 
 `provision-os.sh` ends with a verification block: the three units, port 80, the access
-point and the sensor. Both scripts are idempotent, and re-running them is the normal way to
-deliver new code — the units are stopped, files replaced with `.bak` copies kept, and the
-services started again on the code now on disk.
+point, the sensor, and two checks that catch the faults which would otherwise show up as a
+silently restart-looping service — `Qt Wayland plugin: found.` and `sensor stack: imports ok`.
+Nothing should need installing by hand. Both scripts are idempotent, and re-running them is the
+normal way to deliver new code — the units are stopped, files replaced with `.bak` copies kept,
+and the services started again on the code now on disk.
 
 Each unit generates its own wifi password unless `PHOTO_AP_PSK` is passed to
 `setup-access-point.sh`. That password is what the on-screen QR code carries.

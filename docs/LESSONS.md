@@ -194,6 +194,21 @@ and the mosaic at 200 MB on a 415 MB board; measured use is 5.5 MB, 64 MB and
 housekeeping. *Rule:* set the limit from an observed peak, then confirm the process
 runs well under it.
 
+**An import that works on the machine you built on is not a dependency declaration.** The
+second unit's kiosk crash-looped (18 restarts) on "Could not find the Qt platform plugin
+wayland" because `python3-pyqt5` was installed but `qtwayland5` was not — the reference unit
+had it by accident, from its desktop image. Same shape of failure with the sensor:
+`install.sh` refreshed `adafruit-blinka`, whose runtime check rejects the venv's older
+`gpiod`, so `photo-pir` died at import and the frame silently stopped seeing people. Both are
+now explicit: the package is in `provision-os.sh`'s list, `gpiod` has a pinned range in
+`pir/requirements.txt`, and the verification block imports the sensor stack and looks for the
+Qt platform plugin — because a file copied into place is not a service that starts.
+
+**A restart loop looks like a running service from outside.** `systemctl is-active` reported
+`activating`, and the units were "enabled"; the only things that showed the truth were
+`NRestarts` and the journal. When verifying a build, check the restart counter and the last
+log lines, not just the state word.
+
 ## Repository and secrets
 
 **The frame's SSH password lives in the tree and must never be committed.**

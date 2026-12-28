@@ -96,6 +96,24 @@ instructions and the address but no code.
 
 ## 6. Verify
 
+`provision-os.sh` ends with a verification block. On a known-good build it reads:
+
+```
+  photo-drop.service: enabled=enabled active=active
+  photo-mosaic.service: enabled=enabled active=active
+  photo-pir.service: enabled=enabled active=active
+  Listening socket on 80: LISTEN 0 2048 0.0.0.0:80 ...
+  Wayland socket /run/user/1000/wayland-0: exists
+  Qt Wayland plugin: found.
+  sensor stack: imports ok
+```
+
+If `Qt Wayland plugin` is missing, the kiosk will start and die immediately with
+"Could not find the Qt platform plugin wayland" and restart forever; if the sensor stack fails
+to import, `photo-pir` restarts forever and the frame never sleeps. Both are install-time
+faults, not hardware — install `qtwayland5` or run
+`.venv/bin/python -m pip install "gpiod>=2.2.2,<3"` and re-run the script.
+
 ```bash
 systemctl is-active photo-drop photo-mosaic photo-pir     # three times "active"
 ss -ltn | grep ':80 '                                     # uploader on port 80
@@ -142,6 +160,17 @@ this generalisation is tested.
 
 ## Traps, learned the hard way
 
+- **The kiosk crash-loops with "Could not find the Qt platform plugin wayland".** The Qt5
+  platforms directory has no `libqwayland*.so` because `qtwayland5` is missing. `apt install
+  qtwayland5`, then restart `photo-mosaic`. `provision-os.sh` installs it and its verification
+  block checks for it.
+- **`photo-pir` crash-loops with "Blinka found installed platform dependencies with unsupported
+  versions".** A refreshed `adafruit-blinka` refuses the venv's `gpiod`. Run
+  `.venv/bin/python -m pip install "gpiod>=2.2.2,<3"`; `pir/requirements.txt` pins that range so
+  a fresh venv gets a compatible pair.
+- **The frame has no internet once it is an access point.** Anything needing PyPI must be done
+  while it is still a wifi client, or by copying wheels over: fetch them on another machine
+  with `pip download "<pkg>" -d wheels`, then `pip install --no-index --find-links wheels <pkg>`.
 - **`nmcli device wifi connect` fails with "No network with SSID found"** even when the AP is
   plainly visible; it reads a cached scan. Create the profile by name, then `nmcli con up`.
 - **SSH to a new address hangs on the host-key prompt** when using an askpass helper: the
