@@ -134,6 +134,8 @@ Sources live in `deploy/` and are installed by `deploy/install.sh`:
 | `deploy/photo-drop.service` | `/etc/systemd/system/photo-drop.service` |
 | `deploy/photo-mosaic.service` | `/etc/systemd/system/photo-mosaic.service` |
 | `deploy/photo-pir.service` | `/etc/systemd/system/photo-pir.service` |
+| `deploy/50-photo-frame.rules` | `/etc/polkit-1/rules.d/50-photo-frame.rules` |
+| `deploy/photo-pir.logrotate` | `/etc/logrotate.d/photo-pir` |
 
 ## Behaviour settings (not in `/etc`)
 
@@ -306,7 +308,7 @@ see the screen.
 cd ~/PhotoFrame && sudo ./deploy/install.sh
 ```
 
-It installs the five files above, keeping a `.bak` of any file it changes,
+It installs the seven files above, keeping a `.bak` of any file it changes,
 restarts journald to pick up the new limits, removes the old
 `photo-frame-mosaic`/`pir-monitor` unit names if an older image carries them,
 stops any hand-started copies of the programs, then enables and starts the three

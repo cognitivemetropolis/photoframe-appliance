@@ -65,6 +65,14 @@ MAX_TOTAL_BYTES = 500 * 1024 * 1024
 COPY_CHUNK_BYTES = 1024 * 1024
 HEIF_CONVERT_TIMEOUT_SECONDS = 180
 UPLOAD_ID_LEDGER_FILENAME = ".upload-ids.json"
+# Upload IDs are generated in the page and held against the File object, so they only
+# exist for the lifetime of one browser session: a reload or a fresh selection gets new
+# IDs, and re-uploading later is a new intent that should not be deduplicated. This cap
+# is therefore an I/O and memory bound, not a functional limit - 200 entries is ten
+# full batches. It is deliberately small because the whole ledger is rewritten and
+# fsynced on every single-file upload: measured on the frame's card, 5 000 entries cost
+# ~150 ms per photo and 20 000 cost ~0.6 s, against ~2.7 s of real image work each.
+# Raising it buys nothing and taxes every upload.
 MAX_UPLOAD_IDS = 200
 _upload_id_locks_guard = threading.Lock()
 _upload_id_locks: dict[str, tuple[asyncio.Lock, int]] = {}

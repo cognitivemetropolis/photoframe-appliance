@@ -15,25 +15,34 @@ Mobile-first web app for uploading photos from iPhone / Android phones to a Rasp
 
 - **Backend:** FastAPI + uvicorn
 - **Frontend:** Vanilla HTML + CSS + JS (no build step)
-- **Storage:** Private staging under `/var`, completed files in `~/Pictures`
+- **Storage:** Private staging in `~/.cache/photo-drop`, completed files in `~/Pictures`
 - **Image processing:** `heif-convert` from Debian's `libheif-examples`
 
-## Raspberry Pi OS installation (recommended)
+## Raspberry Pi appliance setup
+
+The appliance runs as the ordinary login account that provisioned it (default
+`timpatrick`), from a clone of this repository, with a virtualenv in `.venv/` at
+the repository root. For a fresh Raspberry Pi 3 A+ on Debian 13, provision the OS
+from the repository root:
 
 ```bash
-chmod +x install-raspberry-pi.sh
-sudo ./install-raspberry-pi.sh
+sudo ./system/provision-os.sh
 ```
 
-The installer uses only `apt` packages—no virtual environment and no `pip`. It
-installs the app under `/opt/photo-drop`, creates a restricted `photo-drop` system
-user, stages uploads under `/var/lib/photo-drop/uploads`, and moves completed
-photos directly into the invoking desktop user's `~/Pictures`. No dated
-subfolders are created. The systemd service has a 300 MB memory limit.
+This idempotent provisioning step installs the apt packages, creates the virtualenv,
+installs `photoapp/requirements.txt` and `pir/requirements.txt` into it, and enables
+I2C. Then render and install the managed files and enable the three systemd units:
+`photo-drop` (this web app), `photo-mosaic` (the kiosk), and `photo-pir` (the
+presence sensor):
 
-The dependency installer supports both Raspberry Pi OS Bookworm and Trixie.
-Debian changed the package name of FastAPI's multipart parser between those
-releases; the script detects and installs the correct package automatically.
+```bash
+sudo ./deploy/install.sh
+```
+
+The app is started by systemd. Memory limits are set in the unit files under
+`deploy/`. See [`docs/BUILD-A-FRAME.md`](../docs/BUILD-A-FRAME.md) for the
+end-to-end build guide and [`docs/DEPLOY.md`](../docs/DEPLOY.md) for day-to-day
+operation.
 
 On any phone or laptop on the same network, open:
 
@@ -51,13 +60,10 @@ journalctl -u photo-drop -f
 sudo systemctl restart photo-drop
 ```
 
-Re-run the installer after copying in a newer version of the app. The upload
-directory is left untouched.
-
 ## Manual development setup
 
-`requirements.txt` remains available for development on non-Pi systems. It is
-not used by the Raspberry Pi installer.
+`requirements.txt` is used by appliance provisioning and is also available for
+development on non-Pi systems.
 
 ```bash
 python -m pip install -r requirements.txt
@@ -98,11 +104,9 @@ python app.py --upload-dir /srv/photo-staging --final-dir ~/Pictures --host 0.0.
 | `--host` | `0.0.0.0` | Bind host |
 | `--port` | `80` | Bind port |
 
-The systemd service stages files in `/var/lib/photo-drop/uploads`; the installer
-sets the final directory to the invoking user's `~/Pictures` and grants only the
-service account the additional directory access it needs. This includes
-traverse-only access on the user's home directory and read/write access on
-`Pictures`; other home-directory contents remain inaccessible.
+The systemd service stages files in `~/.cache/photo-drop` by default and publishes
+completed photos to `~/Pictures`. The staging directory can be changed with
+`--upload-dir` or `PHOTO_DROP_UPLOAD_DIR`.
 
 ## Run as a production-like server
 
@@ -136,11 +140,8 @@ Tests use a temporary uploads directory and do not write to your photo library.
 ├── tests/
 │   └── test_app.py
 ├── requirements.txt
-├── install-raspberry-pi.sh # apt-based Raspberry Pi OS installer
-├── photo-drop.service      # hardened systemd service
 ├── pytest.ini
-├── README.md
-└── uploads/               # auto-created at startup
+└── README.md
 ```
 
 ## API
