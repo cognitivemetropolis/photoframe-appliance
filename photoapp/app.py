@@ -45,6 +45,8 @@ DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 8080
 UPLOAD_ENV_VAR = "PHOTO_DROP_UPLOAD_DIR"
 FINAL_ENV_VAR = "PHOTO_FRAME_DIR"
+KEEP_ALIVE_ENV_VAR = "PHOTO_DROP_TIMEOUT_KEEP_ALIVE"
+DEFAULT_TIMEOUT_KEEP_ALIVE = int(os.environ.get(KEEP_ALIVE_ENV_VAR, "1"))
 # Older installs used a separate variable; still honoured, lowest priority.
 LEGACY_FINAL_ENV_VARS = ("PHOTO_DROP_FINAL_DIR",)
 
@@ -827,7 +829,14 @@ def main(argv: Optional[list[str]] = None) -> None:
         _cli_final_dir_set = True
 
     import uvicorn
-    uvicorn.run(app, host=args.host, port=args.port)
+    # Reusing a socket dropped by the access point hangs until the client's timeout;
+    # a one-second keep-alive costs only a TCP handshake per upload.
+    uvicorn.run(
+        app,
+        host=args.host,
+        port=args.port,
+        timeout_keep_alive=DEFAULT_TIMEOUT_KEEP_ALIVE,
+    )
 
 
 if __name__ == "__main__":

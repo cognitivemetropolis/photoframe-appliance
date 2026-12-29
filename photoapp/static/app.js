@@ -1,6 +1,33 @@
 const MAX_FILES = 20;
 const MAX_TOTAL_BYTES = 500 * 1024 * 1024;
 const GALLERY_PAGE_SIZE = 40;
+const uploadTimeoutParam = Number(new URLSearchParams(location.search).get('diag_timeout'));
+const uploadTimeout = Number.isFinite(uploadTimeoutParam) && uploadTimeoutParam > 0
+  ? uploadTimeoutParam
+  : 25000;
+
+function bindUploadTimeout(xhr, onTimeout) {
+  const controller = new AbortController();
+  let timedOut = false;
+  const abortRequest = () => xhr.abort();
+  controller.signal.addEventListener('abort', abortRequest, { once: true });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    onTimeout();
+    controller.abort();
+  }, uploadTimeout);
+  return {
+    didTimeout: () => timedOut,
+    clear: () => {
+      clearTimeout(timer);
+      controller.signal.removeEventListener('abort', abortRequest);
+    }
+  };
+}
+
+function logUploadTimeout(fileName) {
+  console.info(`${fileName}: upload request timed out after ${uploadTimeout} ms and was aborted.`);
+}
 
 const picker = document.getElementById('picker');
 const pickerHint = document.getElementById('pickerHint');
@@ -17,6 +44,7 @@ const galleryOlder = document.getElementById('galleryOlder');
 const galleryPageLabel = document.getElementById('galleryPageLabel');
 
 let retryQueue = null;
+let selectedFiles = [];
 let objectUrls = [];
 let galleryOffset = 0;
 let galleryRequestId = 0;
@@ -33,6 +61,7 @@ function setProgress(pct) {
 
 function resetSelection() {
   retryQueue = null;
+  selectedFiles = [];
   picker.value = '';
   preview.innerHTML = '';
   objectUrls.forEach(u => URL.revokeObjectURL(u));
@@ -47,47 +76,73 @@ function resetSelection() {
 }
 
 picker.addEventListener('change', () => {
+  const files = Array.from(picker.files || []);
+  picker.value = '';
+  recordSelectionDiagnostic(files);
+
   objectUrls.forEach(u => URL.revokeObjectURL(u));
   objectUrls = [];
   preview.innerHTML = '';
-
-  const files = Array.from(picker.files || []);
+  retryQueue = null;
+  selectedFiles = [];
+  setStatus('');
 
   if (files.length === 0) {
-    resetSelection();
+    pickerHint.textContent = 'The picker returned no files. Try selecting individual photos rather than an album.';
+    pickerHint.classList.add('err');
+    previewSection.classList.add('hidden');
+    btn.disabled = true;
+    return;
+  }
+
+  const zeroByteFiles = files.filter(file => file.size === 0);
+  const validFiles = files.filter(file => file.size > 0);
+  const heicFiles = validFiles.filter(isHeicFile);
+  const jpegFiles = validFiles.filter(isJpegFile);
+  const otherTypeCount = validFiles.length - heicFiles.length - jpegFiles.length;
+  const totalBytes = validFiles.reduce((sum, file) => sum + file.size, 0);
+  const nonJpegSummary = `${jpegFiles.length} JPEG, ${heicFiles.length} HEIC/HEIF (converted by the frame), ${otherTypeCount} other types`;
+  const skippedSummary = `${zeroByteFiles.length} skipped`;
+  const zeroByteMessage = zeroByteFiles.length
+    ? `${zeroByteFiles.map(file => file.name).join(', ')} could not be read (size 0), most likely because they are not downloaded from iCloud yet. Opening them in Photos first may fix it.`
+    : '';
+
+  if (validFiles.length === 0) {
+    pickerHint.textContent = `Everything was rejected: no usable files were selected, so no upload was started. ${zeroByteMessage}`;
+    pickerHint.classList.add('err');
+    previewSection.classList.add('hidden');
+    btn.disabled = true;
     return;
   }
 
   if (files.length > MAX_FILES) {
-    pickerHint.textContent = `Too many! Select up to ${MAX_FILES} photos.`;
+    pickerHint.textContent = `Too many! Select up to ${MAX_FILES} photos. ${nonJpegSummary}, ${skippedSummary}.${zeroByteMessage ? ` ${zeroByteMessage}` : ''}`;
     pickerHint.classList.add('err');
     previewSection.classList.add('hidden');
     btn.disabled = true;
-    picker.value = '';
     return;
   }
 
-  const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
   if (totalBytes > MAX_TOTAL_BYTES) {
     const selectedMB = Math.ceil(totalBytes / (1024 * 1024));
-    pickerHint.textContent = `Selected photos total ${selectedMB} MB. The limit is 500 MB; choose fewer photos.`;
+    pickerHint.textContent = `Selected photos total ${selectedMB} MB. The limit is 500 MB; choose fewer photos. ${nonJpegSummary}, ${skippedSummary}.${zeroByteMessage ? ` ${zeroByteMessage}` : ''}`;
     pickerHint.classList.add('err');
     previewSection.classList.add('hidden');
     btn.disabled = true;
-    picker.value = '';
     return;
   }
 
+  selectedFiles = validFiles;
   const selectedMB = Math.max(1, Math.ceil(totalBytes / (1024 * 1024)));
-  pickerHint.textContent = `${files.length} photo${files.length > 1 ? 's' : ''} selected (${selectedMB} MB of 500 MB)`;
+  pickerHint.textContent = `Selected ${validFiles.length} photo${validFiles.length > 1 ? 's' : ''} (${selectedMB} MB): ${nonJpegSummary}, ${skippedSummary}`;
   pickerHint.classList.remove('err');
   previewSection.classList.remove('hidden');
   btn.disabled = false;
   btn.textContent = 'Upload';
-  setStatus('');
+  if (zeroByteMessage) setStatus(zeroByteMessage, 'err');
   progressWrap.classList.add('hidden');
 
-  for (const f of files) {
+  for (const f of validFiles) {
     const url = URL.createObjectURL(f);
     objectUrls.push(url);
     const img = document.createElement('img');
@@ -97,11 +152,56 @@ picker.addEventListener('change', () => {
   }
 });
 
+function isJpegFile(file) {
+  return file.type.toLowerCase() === 'image/jpeg' || /\.jpe?g$/i.test(file.name);
+}
+
+function isHeicFile(file) {
+  return /^image\/hei[cf]$/.test(file.type.toLowerCase()) || /\.hei[cf]$/i.test(file.name);
+}
+
+/* BEGIN SELECTION DIAGNOSTICS: keep the five most recent picker snapshots for inspection. */
+function recordSelectionDiagnostic(files) {
+  const selection = {
+    at: new Date().toISOString(),
+    count: files.length,
+    totalBytes: files.reduce((sum, file) => sum + file.size, 0),
+    entries: files.map(file => ({
+      name: file.name,
+      size: file.size,
+      type: file.type,
+      lastModified: file.lastModified
+    }))
+  };
+
+  try {
+    let previous = [];
+    try {
+      const stored = JSON.parse(localStorage.getItem('selectionDiag') || '[]');
+      if (Array.isArray(stored)) previous = stored;
+    } catch (error) {}
+    localStorage.setItem('selectionDiag', JSON.stringify([...previous, selection].slice(-5)));
+  } catch (error) {}
+}
+/* END SELECTION DIAGNOSTICS */
+
 btn.addEventListener('click', upload);
 
 function postOne(file, onUploaded) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    const timeout = bindUploadTimeout(xhr, () => logUploadTimeout(file.name));
+    let settled = false;
+    const finish = (handler, value, retryable = false) => {
+      if (settled) return;
+      settled = true;
+      timeout.clear();
+      if (handler === 'resolve') resolve(value);
+      else {
+        value.retryable = retryable;
+        reject(value);
+      }
+    };
     xhr.open('POST', '/upload');
 
     // Safari on iOS fires few or no upload-progress events for one large
@@ -115,12 +215,19 @@ function postOne(file, onUploaded) {
       let body = null;
       try { body = JSON.parse(xhr.responseText); } catch {}
       if (xhr.status >= 200 && xhr.status < 300) {
-        resolve(body);
+        finish('resolve', body);
       } else {
-        reject(new Error(body && body.detail ? body.detail : `Upload failed (${xhr.status})`));
+        finish('reject', new Error(body && body.detail ? body.detail : `Upload failed (${xhr.status})`));
       }
     });
-    xhr.addEventListener('error', () => reject(new Error('Network error')));
+    xhr.addEventListener('error', () => finish('reject', new Error('Network error'), true));
+    xhr.addEventListener('abort', () => {
+      if (timeout.didTimeout()) {
+        finish('reject', new Error(`Request timed out after ${uploadTimeout} ms`), true);
+      } else {
+        finish('reject', new Error('Request aborted'));
+      }
+    });
 
     const fd = new FormData();
     fd.append('files', file);
@@ -129,12 +236,20 @@ function postOne(file, onUploaded) {
 }
 
 async function upload() {
-  const files = retryQueue || Array.from(picker.files || []);
+  if (new URLSearchParams(location.search).get('diag') === '1') {
+    return diagnosticsUpload();
+  }
+
+  const files = retryQueue || selectedFiles;
   if (!files.length) return;
 
   const totalBytes = files.reduce((sum, f) => sum + f.size, 0) || 1;
   let doneBytes = 0;
   let uploaded = 0;
+  let attempted = 0;
+  let retried = 0;
+  const retriedNames = [];
+  const failedFiles = [];
 
   btn.disabled = true;
   progressWrap.classList.remove('hidden');
@@ -146,34 +261,430 @@ async function upload() {
     btn.textContent = files.length > 1 ? `Uploading ${i + 1} of ${files.length}...` : 'Uploading...';
     setProgress(Math.round(doneBytes / totalBytes * 100));
 
-    try {
-      await postOne(file, (loaded) => {
-        const sent = doneBytes + Math.min(loaded, file.size);
-        setProgress(Math.min(99, Math.round(sent / totalBytes * 100)));
-      });
-    } catch (err) {
-      progressWrap.classList.add('hidden');
-      const where = `${file.name}: ${err.message}`;
-      setStatus(uploaded ? `${where} (${uploaded} already saved)` : where, 'err');
-      btn.textContent = uploaded ? 'Upload more' : 'Try again';
-      btn.disabled = false;
-      if (uploaded) {
-        retryQueue = files.slice(uploaded);
-        refreshGallery();
+    attempted += 1;
+    let savedThisFile = false;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await postOne(file, (loaded) => {
+          const sent = doneBytes + Math.min(loaded, file.size);
+          setProgress(Math.min(99, Math.round(sent / totalBytes * 100)));
+        });
+        savedThisFile = true;
+        if (attempt === 1) {
+          retried += 1;
+          retriedNames.push(`${file.name}: retried and saved`);
+        }
+        break;
+      } catch (err) {
+        if (attempt === 0 && err.retryable) continue;
+        failedFiles.push(`${file.name}: ${attempt === 1 ? 'failed twice' : 'failed'} (${err.message})`);
+        break;
       }
-      return;
     }
 
-    uploaded += 1;
-    doneBytes += file.size;
+    if (savedThisFile) {
+      uploaded += 1;
+      doneBytes += file.size;
+    }
     setProgress(Math.round(doneBytes / totalBytes * 100));
   }
 
   progressWrap.classList.add('hidden');
-  setStatus(`Uploaded ${uploaded} photo${uploaded > 1 ? 's' : ''}!`, 'ok');
-  resetSelection();
-  refreshGallery();
+  const summary = `Attempted ${attempted}, saved ${uploaded}, retried ${retried}, failed ${failedFiles.length}.`;
+  const details = [...retriedNames, ...failedFiles].join(' ');
+  if (failedFiles.length) {
+    setStatus(`${details} ${summary}`, 'err');
+    retryQueue = files.filter(file => failedFiles.some(message => message.startsWith(`${file.name}:`)));
+    btn.textContent = 'Retry failed files';
+    btn.disabled = false;
+    if (uploaded) refreshGallery();
+  } else {
+    setStatus(`Uploaded ${uploaded} photo${uploaded > 1 ? 's' : ''}!${details ? ` ${details}` : ''} ${summary}`, 'ok');
+    resetSelection();
+    refreshGallery();
+  }
 }
+
+/* BEGIN UPLOAD DIAGNOSTICS: remove this block to remove the opt-in client report. */
+const diagnosticsMode = new URLSearchParams(location.search).get('diag') === '1';
+const diagnosticsContainer = document.getElementById('diagnosticsContainer');
+const diagnosticsTimeout = uploadTimeout;
+let diagnosticsBatch = null;
+let diagnosticsBusy = false;
+let diagnosticsElapsedTimer = null;
+let diagnosticsReportParts = null;
+
+if (diagnosticsMode && diagnosticsContainer) {
+  diagnosticsContainer.hidden = false;
+  diagnosticsContainer.style.cssText = 'margin-top:16px; padding-top:12px; border-top:1px solid #8886';
+  diagnosticsContainer.innerHTML = `
+    <h2>Upload diagnostics</h2>
+    <p class="hint">Diagnostic uploads run one file at a time with a ${diagnosticsTimeout} ms timeout.</p>
+    <div style="display:flex; gap:8px; flex-wrap:wrap">
+      <button id="diagnosticsSmall" type="button" class="button-secondary" disabled>Send one small file</button>
+      <button id="diagnosticsProbe" type="button" class="button-secondary">Probe server</button>
+    </div>
+    <p id="diagnosticsSummary" class="hint" aria-live="polite">No diagnostic batch yet.</p>
+    <div style="overflow-x:auto">
+      <table style="width:100%; border-collapse:collapse; text-align:left; font-size:0.9em">
+        <thead><tr><th>#</th><th>File</th><th>Size</th><th>Uploaded</th><th>Headers</th><th>End</th><th>Outcome</th><th>HTTP</th><th>Max %</th></tr></thead>
+        <tbody id="diagnosticsRows"></tbody>
+      </table>
+    </div>
+    <p id="diagnosticsProbeResult" class="hint"></p>
+    <label for="diagnosticsJson">Full diagnostic JSON</label>
+    <textarea id="diagnosticsJson" readonly rows="12" style="box-sizing:border-box; width:100%; font-family:monospace"></textarea>
+  `;
+  diagnosticsReportParts = {
+    small: document.getElementById('diagnosticsSmall'),
+    probe: document.getElementById('diagnosticsProbe'),
+    summary: document.getElementById('diagnosticsSummary'),
+    rows: document.getElementById('diagnosticsRows'),
+    probeResult: document.getElementById('diagnosticsProbeResult'),
+    json: document.getElementById('diagnosticsJson')
+  };
+
+  picker.addEventListener('change', updateDiagnosticsSmallButton);
+  diagnosticsReportParts.small.addEventListener('click', () => {
+    const files = selectedFiles;
+    if (!files.length) return;
+    const smallest = files.reduce((best, file) => file.size < best.size ? file : best);
+    diagnosticsUpload([smallest], { preserveSelection: true, kind: 'single' });
+  });
+  diagnosticsReportParts.probe.addEventListener('click', runDiagnosticsProbe);
+  updateDiagnosticsSmallButton();
+}
+
+function updateDiagnosticsSmallButton() {
+  if (!diagnosticsReportParts) return;
+  diagnosticsReportParts.small.disabled = diagnosticsBusy || !selectedFiles.length;
+  diagnosticsReportParts.probe.disabled = diagnosticsBusy;
+}
+
+function diagnosticsConnectionSnapshot() {
+  const connection = navigator.connection;
+  return {
+    effectiveType: connection && connection.effectiveType != null ? connection.effectiveType : null,
+    rtt: connection && connection.rtt != null ? connection.rtt : null,
+    downlink: connection && connection.downlink != null ? connection.downlink : null,
+    saveData: connection && connection.saveData != null ? connection.saveData : null
+  };
+}
+
+function newDiagnosticsBatch(kind = 'batch') {
+  const batch = {
+    kind,
+    runId: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    startedAt: new Date().toISOString(),
+    startedPerf: performance.now(),
+    userAgent: navigator.userAgent,
+    connection: diagnosticsConnectionSnapshot(),
+    records: [],
+    events: [],
+    probe: null
+  };
+  diagnosticsBatch = batch;
+  return batch;
+}
+
+function diagnosticElapsed(batch) {
+  return Math.max(0, (performance.now() - batch.startedPerf) / 1000);
+}
+
+function diagnosticsSummary(batch) {
+  const attempted = batch.records.length;
+  const saved = batch.records.filter(record => record.outcome === 'ok').length;
+  const retried = batch.records.filter(record => record.retried).length;
+  const failed = batch.records.filter(record => record.outcome === 'failed_twice' || record.outcome === 'error' || record.outcome === 'timeout').length;
+  const firstFailure = batch.records.find(record => record.outcome && record.outcome !== 'ok');
+  const pending = batch.records.some(record => !record.outcome);
+  const outcome = firstFailure ? firstFailure.outcome : (pending || !attempted ? 'pending' : 'ok');
+  const failureText = firstFailure ? `file ${firstFailure.index}` : 'none';
+  return `attempted ${attempted}, saved ${saved}, retried ${retried}, failed ${failed}, first failure at ${failureText}, outcome ${outcome}, elapsed ${diagnosticElapsed(batch).toFixed(1)}s`;
+}
+
+function diagnosticsJsonObject(batch) {
+  return {
+    kind: batch.kind,
+    runId: batch.runId,
+    startedAt: batch.startedAt,
+    userAgent: batch.userAgent,
+    connection: batch.connection,
+    summary: diagnosticsSummary(batch),
+    records: batch.records,
+    events: batch.events,
+    probe: batch.probe
+  };
+}
+
+function diagnosticsRefreshReport() {
+  if (!diagnosticsBatch || !diagnosticsReportParts) return;
+  const batch = diagnosticsBatch;
+  diagnosticsReportParts.summary.textContent = diagnosticsSummary(batch);
+  diagnosticsReportParts.rows.textContent = '';
+  for (const record of batch.records) {
+    const row = document.createElement('tr');
+    const values = [
+      record.index,
+      record.name,
+      `${record.size} bytes`,
+      record.t_uploaded_ms == null ? '—' : `${record.t_uploaded_ms} ms`,
+      record.t_headers_ms == null ? '—' : `${record.t_headers_ms} ms`,
+      record.t_end_ms == null ? 'pending' : `${record.t_end_ms} ms`,
+      record.outcome || 'pending',
+      record.http_status == null ? '—' : record.http_status,
+      `${record.max_upload_percent_seen}%`
+    ];
+    for (const value of values) {
+      const cell = document.createElement('td');
+      cell.textContent = String(value);
+      cell.style.padding = '4px';
+      row.appendChild(cell);
+    }
+    diagnosticsReportParts.rows.appendChild(row);
+  }
+  diagnosticsReportParts.probeResult.textContent = batch.probe
+    ? `Probe: ${batch.probe.outcome || 'pending'}; HTTP ${batch.probe.http_status == null ? '—' : batch.probe.http_status}; headers ${batch.probe.t_headers_ms == null ? '—' : batch.probe.t_headers_ms + ' ms'}; end ${batch.probe.t_end_ms == null ? 'pending' : batch.probe.t_end_ms + ' ms'}`
+    : '';
+  const json = JSON.stringify(diagnosticsJsonObject(batch), null, 2);
+  diagnosticsReportParts.json.value = json;
+  try {
+    let previous = [];
+    try {
+      const stored = JSON.parse(localStorage.getItem('uploadDiagRuns') || '[]');
+      if (Array.isArray(stored)) previous = stored;
+    } catch (error) {}
+    if (!previous.length) {
+      try {
+        const stored = JSON.parse(localStorage.getItem('uploadDiag') || 'null');
+        if (stored && typeof stored === 'object') {
+          previous = [{ ...stored, kind: stored.kind || 'batch', runId: stored.runId || `legacy-${stored.startedAt || Date.now()}` }];
+        }
+      } catch (error) {}
+    }
+    const current = diagnosticsJsonObject(batch);
+    const runs = [current, ...previous.filter(run => run.runId !== batch.runId)].slice(0, 3);
+    localStorage.setItem('uploadDiagRuns', JSON.stringify(runs));
+    localStorage.setItem('uploadDiag', JSON.stringify(runs[0]));
+  } catch (error) {}
+}
+
+function diagnosticsListenForConnectivity(batch) {
+  const addEvent = (name, value) => {
+    batch.events.push({ timestamp: new Date().toISOString(), event: name, value });
+    diagnosticsRefreshReport();
+  };
+  const onOnline = () => addEvent('online', navigator.onLine);
+  const onOffline = () => addEvent('offline', navigator.onLine);
+  const onVisibility = () => addEvent('visibilitychange', document.visibilityState);
+  window.addEventListener('online', onOnline);
+  window.addEventListener('offline', onOffline);
+  document.addEventListener('visibilitychange', onVisibility);
+  return () => {
+    window.removeEventListener('online', onOnline);
+    window.removeEventListener('offline', onOffline);
+    document.removeEventListener('visibilitychange', onVisibility);
+  };
+}
+
+function diagnosticTimingRecord(file, index) {
+  return {
+    index,
+    name: file.name,
+    size: file.size,
+    type: file.type,
+    startedAt: new Date().toISOString(),
+    t_uploaded_ms: null,
+    t_headers_ms: null,
+    t_end_ms: null,
+    outcome: null,
+    http_status: null,
+    error_event: null,
+    error_message: null,
+    max_upload_percent_seen: 0,
+    online_at_start: navigator.onLine,
+    online_at_end: null,
+    visibility_at_start: document.visibilityState,
+    visibility_at_end: null
+  };
+}
+
+function diagnosticRequest(record, method, url, body, onProgress) {
+  return new Promise(resolve => {
+    const xhr = new XMLHttpRequest();
+    const startedPerf = performance.now();
+    let settled = false;
+    const elapsedMs = () => Math.round((performance.now() - startedPerf) * 10) / 10;
+    const timeout = bindUploadTimeout(xhr, () => logUploadTimeout(record.name || 'Diagnostic probe'));
+    const finish = (handler, outcome, message) => {
+      if (settled) return;
+      settled = true;
+      timeout.clear();
+      record.t_end_ms = elapsedMs();
+      record.outcome = outcome;
+      record.http_status = xhr.status || 0;
+      record.error_event = handler;
+      record.error_message = message || null;
+      record.online_at_end = navigator.onLine;
+      record.visibility_at_end = document.visibilityState;
+      diagnosticsRefreshReport();
+      resolve({ ok: outcome === 'ok', body: xhr.responseText, status: xhr.status, handler, outcome });
+    };
+
+    xhr.open(method, url);
+    xhr.addEventListener('readystatechange', () => {
+      if (xhr.readyState >= 2 && record.t_headers_ms == null) {
+        record.t_headers_ms = elapsedMs();
+        diagnosticsRefreshReport();
+      }
+    });
+    if (onProgress) {
+      xhr.upload.addEventListener('progress', event => {
+        if (!event.lengthComputable || !event.total) return;
+        const percent = Math.min(100, Math.floor(event.loaded / event.total * 100));
+        record.max_upload_percent_seen = Math.max(record.max_upload_percent_seen, percent);
+        if (event.loaded >= event.total && record.t_uploaded_ms == null) record.t_uploaded_ms = elapsedMs();
+        onProgress(event.loaded, event.total);
+        diagnosticsRefreshReport();
+      });
+    }
+    xhr.addEventListener('load', () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        finish('load', 'ok', null);
+      } else {
+        let message = `HTTP ${xhr.status}`;
+        try {
+          const response = JSON.parse(xhr.responseText);
+          if (response && response.detail) message = response.detail;
+        } catch (error) {}
+        finish('load', 'error', message);
+      }
+    });
+    xhr.addEventListener('error', () => finish('error', 'error', 'Network error'));
+    xhr.addEventListener('abort', () => timeout.didTimeout()
+      ? finish('timeout', 'timeout', `Request timed out after ${diagnosticsTimeout} ms`)
+      : finish('abort', 'abort', 'Request aborted'));
+    xhr.send(body);
+  });
+}
+
+async function diagnosticsUpload(requestedFiles, options = {}) {
+  if (diagnosticsBusy) return;
+  const files = requestedFiles || retryQueue || selectedFiles;
+  if (!files.length) return;
+
+  const batch = newDiagnosticsBatch(options.kind || 'batch');
+  const stopListening = diagnosticsListenForConnectivity(batch);
+  diagnosticsBusy = true;
+  updateDiagnosticsSmallButton();
+  if (diagnosticsReportParts) diagnosticsReportParts.probe.disabled = true;
+  btn.disabled = true;
+  progressWrap.classList.remove('hidden');
+  setProgress(0);
+  setStatus('');
+  let saved = 0;
+  let doneBytes = 0;
+  const totalBytes = files.reduce((sum, file) => sum + file.size, 0) || 1;
+  diagnosticsElapsedTimer = setInterval(diagnosticsRefreshReport, 1000);
+  diagnosticsRefreshReport();
+
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    const record = diagnosticTimingRecord(file, i + 1);
+    record.attempts = [];
+    batch.records.push(record);
+    btn.textContent = files.length > 1 ? `Uploading ${i + 1} of ${files.length}...` : 'Uploading...';
+    let result;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const attemptRecord = diagnosticTimingRecord(file, i + 1);
+      record.attempts.push(attemptRecord);
+      const fd = new FormData();
+      fd.append('files', file);
+      result = await diagnosticRequest(attemptRecord, 'POST', '/upload', fd, loaded => {
+        const sent = doneBytes + Math.min(loaded, file.size);
+        setProgress(Math.min(99, Math.round(sent / totalBytes * 100)));
+      });
+      if (result.ok) {
+        Object.assign(record, attemptRecord);
+        record.retried = attempt === 1;
+        break;
+      }
+      if (attempt === 0 && (result.handler === 'timeout' || result.handler === 'error')) continue;
+      Object.assign(record, attemptRecord);
+      record.outcome = attempt === 1 ? 'failed_twice' : 'error';
+      record.error_message = attempt === 1
+        ? `${file.name} failed twice: ${attemptRecord.error_message}`
+        : attemptRecord.error_message;
+      record.retried = false;
+      break;
+    }
+
+    if (result && result.ok) {
+      saved += 1;
+      doneBytes += file.size;
+    }
+    setProgress(Math.round(doneBytes / totalBytes * 100));
+  }
+
+  const failedRecords = batch.records.filter(record => record.outcome !== 'ok');
+  const retriedRecords = batch.records.filter(record => record.retried);
+  const attempted = batch.records.length;
+  const summary = `Attempted ${attempted}, saved ${saved}, retried ${retriedRecords.length}, failed ${failedRecords.length}.`;
+  if (attempted === files.length) {
+    progressWrap.classList.add('hidden');
+    const details = [
+      ...retriedRecords.map(record => `${record.name}: retried and saved`),
+      ...failedRecords.map(record => record.outcome === 'failed_twice'
+        ? `${record.name}: failed twice`
+        : `${record.name}: ${record.error_message}`)
+    ].join('. ');
+    setStatus(`${failedRecords.length ? details : `Uploaded ${saved} photo${saved > 1 ? 's' : ''}!${details ? ` ${details}` : ''}`} ${summary}`, failedRecords.length ? 'err' : 'ok');
+    retryQueue = null;
+    btn.disabled = false;
+    btn.textContent = 'Upload';
+    if (failedRecords.length) {
+      retryQueue = files.filter(file => failedRecords.some(record => record.name === file.name));
+      btn.textContent = 'Retry failed files';
+      if (saved) refreshGallery();
+    } else {
+      if (!options.preserveSelection) resetSelection();
+      refreshGallery();
+    }
+  }
+  clearInterval(diagnosticsElapsedTimer);
+  diagnosticsElapsedTimer = null;
+  stopListening();
+  diagnosticsBusy = false;
+  updateDiagnosticsSmallButton();
+  btn.disabled = false;
+  diagnosticsRefreshReport();
+}
+
+async function runDiagnosticsProbe() {
+  if (diagnosticsBusy) return;
+  const batch = diagnosticsBatch || newDiagnosticsBatch();
+  const record = {
+    startedAt: new Date().toISOString(),
+    t_uploaded_ms: null,
+    t_headers_ms: null,
+    t_end_ms: null,
+    outcome: null,
+    http_status: null,
+    error_event: null,
+    error_message: null,
+    online_at_start: navigator.onLine,
+    online_at_end: null,
+    visibility_at_start: document.visibilityState,
+    visibility_at_end: null
+  };
+  batch.probe = record;
+  diagnosticsReportParts.probe.disabled = true;
+  diagnosticsRefreshReport();
+  await diagnosticRequest(record, 'GET', '/uploads?limit=1', null, null);
+  diagnosticsReportParts.probe.disabled = false;
+  diagnosticsRefreshReport();
+}
+/* END UPLOAD DIAGNOSTICS */
 
 async function refreshGallery(options = {}) {
   const photosSection = document.getElementById('section-photos');
