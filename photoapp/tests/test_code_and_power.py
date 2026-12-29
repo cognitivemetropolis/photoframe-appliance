@@ -1,4 +1,4 @@
-"""Code-protected delete and power endpoint behaviour."""
+"""Code-protected power endpoint behaviour."""
 
 import importlib.util
 import json
@@ -50,7 +50,7 @@ def safe_power_commands(app_module, monkeypatch):
     monkeypatch.setattr(app_module.threading, "Timer", ImmediateTimer)
 
 
-def request_code(client, app_module, action="delete"):
+def request_code(client, app_module, action="restart"):
     response = client.post("/api/code/request", json={"action": action})
     assert response.status_code == 200
     code_path = app_module.CODE_DIR / app_module.CODE_FILENAME
@@ -58,7 +58,7 @@ def request_code(client, app_module, action="delete"):
 
 
 def test_code_request_returns_shape_and_writes_display_file(client, app_module):
-    response = client.post("/api/code/request", json={"action": "delete"})
+    response = client.post("/api/code/request", json={"action": "shutdown"})
 
     assert response.status_code == 200
     assert response.json() == {
@@ -73,14 +73,14 @@ def test_code_request_returns_shape_and_writes_display_file(client, app_module):
     display = json.loads(code_path.read_text(encoding="utf-8"))
     assert set(display) == {"code", "action", "issued_at", "display_until", "expires_at"}
     assert re.fullmatch(r"[0-9]{4}", display["code"])
-    assert display["action"] == "delete"
+    assert display["action"] == "shutdown"
     assert isinstance(display["issued_at"], (int, float))
     assert display["display_until"] == display["issued_at"] + app_module.CODE_DISPLAY_SECONDS
     assert display["expires_at"] == display["issued_at"] + app_module.CODE_TTL_SECONDS
 
 
 def test_code_directory_is_created_with_private_mode(client, app_module):
-    client.post("/api/code/request", json={"action": "delete"})
+    client.post("/api/code/request", json={"action": "shutdown"})
 
     assert stat.S_IMODE(app_module.CODE_DIR.stat().st_mode) == 0o700
 
@@ -109,7 +109,6 @@ def test_delete_without_frame_code_header_succeeds(client, app_module):
 def test_delete_ignores_wrong_frame_code_header(client, app_module):
     photo = app_module.FINAL_DIR / "photo.jpg"
     photo.write_bytes(b"photo")
-    request_code(client, app_module)
 
     response = client.delete(
         "/api/photos/photo.jpg", headers={"X-Frame-Code": "wrong"}
@@ -119,17 +118,11 @@ def test_delete_ignores_wrong_frame_code_header(client, app_module):
     assert not photo.exists()
 
 
-def test_delete_does_not_consume_delete_code(client, app_module):
-    photo = app_module.FINAL_DIR / "photo.jpg"
-    photo.write_bytes(b"photo")
-    code = request_code(client, app_module)
+def test_code_request_rejects_delete_action(client, app_module):
+    response = client.post("/api/code/request", json={"action": "delete"})
 
-    response = client.delete("/api/photos/photo.jpg")
-
-    assert response.status_code == 200
-    assert response.json() == {"ok": True, "deleted": "photo.jpg"}
-    assert not photo.exists()
-    assert app_module._active_code["code"] == code
+    assert response.status_code == 400
+    assert not (app_module.CODE_DIR / app_module.CODE_FILENAME).exists()
 
 
 def test_delete_can_remove_multiple_photos_without_codes(client, app_module):
@@ -155,14 +148,6 @@ def test_invalid_delete_name_is_rejected_without_removing_photo(client, app_modu
 
     assert response.status_code == 400
     assert photo.is_file()
-
-
-def test_delete_code_is_refused_for_restart(client, app_module, safe_power_commands):
-    code = request_code(client, app_module, action="delete")
-
-    response = client.post("/api/power", json={"action": "restart", "code": code})
-
-    assert response.status_code == 403
 
 
 def test_power_endpoint_validates_and_schedules_action(

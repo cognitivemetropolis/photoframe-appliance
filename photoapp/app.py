@@ -1,4 +1,5 @@
 import argparse
+import asyncio
 import errno
 import json
 import logging
@@ -7,6 +8,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -19,6 +21,7 @@ from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps, UnidentifiedImageError
+from starlette.concurrency import run_in_threadpool
 
 app = FastAPI(title="LAN Photo Drop")
 
@@ -46,7 +49,7 @@ DEFAULT_PORT = 8080
 UPLOAD_ENV_VAR = "PHOTO_DROP_UPLOAD_DIR"
 FINAL_ENV_VAR = "PHOTO_FRAME_DIR"
 KEEP_ALIVE_ENV_VAR = "PHOTO_DROP_TIMEOUT_KEEP_ALIVE"
-DEFAULT_TIMEOUT_KEEP_ALIVE = int(os.environ.get(KEEP_ALIVE_ENV_VAR, "1"))
+DEFAULT_TIMEOUT_KEEP_ALIVE = int(os.environ.get(KEEP_ALIVE_ENV_VAR, "5"))
 # Older installs used a separate variable; still honoured, lowest priority.
 LEGACY_FINAL_ENV_VARS = ("PHOTO_DROP_FINAL_DIR",)
 
@@ -61,6 +64,12 @@ MAX_FILES_PER_REQUEST = 20
 MAX_TOTAL_BYTES = 500 * 1024 * 1024
 COPY_CHUNK_BYTES = 1024 * 1024
 HEIF_CONVERT_TIMEOUT_SECONDS = 180
+UPLOAD_ID_LEDGER_FILENAME = ".upload-ids.json"
+MAX_UPLOAD_IDS = 200
+_upload_id_locks_guard = threading.Lock()
+_upload_id_locks: dict[str, tuple[asyncio.Lock, int]] = {}
+_upload_id_ledger_lock = threading.Lock()
+_publish_lock = threading.Lock()
 MAX_CONVERTED_BYTES = 500 * 1024
 MAX_MOSAIC_DIMENSION = 1920
 CODE_DIR = Path.home() / ".cache" / "photo-frame"
@@ -392,21 +401,26 @@ def _sanitize_filename(name: str) -> str:
 async def _stream_upload(upload: UploadFile, destination: Path, remaining: int) -> int:
     """Copy an upload without retaining the photo in the Python process."""
     written = 0
+    output = None
     try:
-        with destination.open("xb") as output:
-            while chunk := await upload.read(COPY_CHUNK_BYTES):
-                written += len(chunk)
-                if written > remaining:
-                    raise HTTPException(
-                        413,
-                        f"Total upload exceeds {MAX_TOTAL_BYTES // (1024 * 1024)} MB",
-                    )
-                output.write(chunk)
+        output = await run_in_threadpool(destination.open, "xb")
+        while chunk := await upload.read(COPY_CHUNK_BYTES):
+            written += len(chunk)
+            if written > remaining:
+                raise HTTPException(
+                    413,
+                    f"Total upload exceeds {MAX_TOTAL_BYTES // (1024 * 1024)} MB",
+                )
+            await run_in_threadpool(output.write, chunk)
     except BaseException:
-        destination.unlink(missing_ok=True)
+        await run_in_threadpool(destination.unlink, missing_ok=True)
         raise
     finally:
-        await upload.close()
+        try:
+            if output is not None:
+                await run_in_threadpool(output.close)
+        finally:
+            await upload.close()
     return written
 
 
@@ -532,26 +546,38 @@ def _optimize_image(source: Path, temporary_base: Path, original_name: str) -> t
 
 def _publish_file(source: Path, filename: str) -> Path:
     """Atomically expose a completed file in the desktop Pictures directory."""
-    destination = _unique_path(FINAL_DIR, filename)
-    os.chmod(source, 0o644)
-    try:
-        os.replace(source, destination)
-    except OSError as exc:
-        if exc.errno != errno.EXDEV:
-            raise
-        fd, temporary_name = tempfile.mkstemp(prefix=".photo-drop-", dir=FINAL_DIR)
-        temporary = Path(temporary_name)
+    # Conversion runs concurrently in worker threads, but this service has one
+    # process. Holding the lock across name selection and replace prevents two
+    # in-process publishers from claiming the same destination.
+    with _publish_lock:
+        destination = _unique_path(FINAL_DIR, filename)
+        os.chmod(source, 0o644)
         try:
-            with os.fdopen(fd, "wb") as output, source.open("rb") as input_file:
-                shutil.copyfileobj(input_file, output, COPY_CHUNK_BYTES)
-                output.flush()
-                os.fsync(output.fileno())
-            os.chmod(temporary, 0o644)
-            os.replace(temporary, destination)
-            source.unlink()
-        finally:
-            temporary.unlink(missing_ok=True)
-    return destination
+            os.replace(source, destination)
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+            fd, temporary_name = tempfile.mkstemp(prefix=".photo-drop-", dir=FINAL_DIR)
+            temporary = Path(temporary_name)
+            try:
+                with os.fdopen(fd, "wb") as output, source.open("rb") as input_file:
+                    shutil.copyfileobj(input_file, output, COPY_CHUNK_BYTES)
+                    output.flush()
+                    os.fsync(output.fileno())
+                os.chmod(temporary, 0o644)
+                os.replace(temporary, destination)
+                source.unlink()
+            finally:
+                temporary.unlink(missing_ok=True)
+        return destination
+
+
+def _directories_overlap(first: Path, second: Path) -> bool:
+    return (
+        first == second
+        or first.is_relative_to(second)
+        or second.is_relative_to(first)
+    )
 
 
 @app.on_event("startup")
@@ -562,9 +588,19 @@ def _startup() -> None:
         UPLOAD_DIR = _resolve_upload_dir(None)
     if not _cli_final_dir_set:
         FINAL_DIR = _resolve_final_dir(None)
+    UPLOAD_DIR = UPLOAD_DIR.expanduser().resolve()
+    FINAL_DIR = FINAL_DIR.expanduser().resolve()
+    if _directories_overlap(UPLOAD_DIR, FINAL_DIR):
+        message = (
+            f"Refusing startup: upload staging directory {UPLOAD_DIR} overlaps "
+            f"photo directory {FINAL_DIR}"
+        )
+        logger.error(message)
+        raise RuntimeError(message)
+
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    # Uploads are synchronous, so leftovers are fragments from a power cut or a
-    # shutdown mid-upload; without this sweep they would sit on the card forever.
+    # Leftovers are fragments from a power cut or a shutdown mid-upload; without
+    # this sweep they would sit on the card forever.
     removed = 0
     for staged_file in UPLOAD_DIR.iterdir():
         if staged_file.is_file() and not staged_file.is_symlink():
@@ -594,20 +630,22 @@ def list_uploads(limit: int = 40, offset: int = 0) -> JSONResponse:
     items: list[dict] = []
     total = 0
     if FINAL_DIR.exists():
-        files = sorted(
-            FINAL_DIR.iterdir(),
-            key=lambda path: path.stat().st_mtime,
-            reverse=True,
-        )
-        displayable = [
-            f for f in files
-            if f.is_file()
-            and not f.name.startswith(".")
-            and f.suffix.lower() in SUPPORTED_IMAGE_SUFFIXES
-        ]
+        displayable: list[tuple[Path, os.stat_result]] = []
+        for path in FINAL_DIR.iterdir():
+            if (
+                path.name.startswith(".")
+                or path.suffix.lower() not in SUPPORTED_IMAGE_SUFFIXES
+            ):
+                continue
+            try:
+                st = path.stat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                displayable.append((path, st))
+        displayable.sort(key=lambda entry: entry[1].st_mtime, reverse=True)
         total = len(displayable)
-        for f in displayable[offset : offset + limit]:
-            st = f.stat()
+        for f, st in displayable[offset : offset + limit]:
             items.append({
                 "filename": f.name,
                 "url": f"/files/{f.name}",
@@ -671,7 +709,7 @@ def put_settings(payload: dict) -> dict:
 @app.post("/api/code/request")
 def request_code(payload: dict) -> dict:
     action = payload.get("action")
-    if not isinstance(action, str) or action not in ("delete", "shutdown", "restart"):
+    if not isinstance(action, str) or action not in ("shutdown", "restart"):
         raise HTTPException(400, "Invalid action")
 
     issued_at = time.time()
@@ -732,31 +770,101 @@ def delete_photo(name: str) -> dict:
     return {"ok": True, "deleted": name}
 
 
-@app.post("/upload")
-async def upload(files: list[UploadFile] = File(...)):
-    if not files:
-        raise HTTPException(400, "No files provided")
-    if len(files) > MAX_FILES_PER_REQUEST:
-        raise HTTPException(413, f"Too many files (max {MAX_FILES_PER_REQUEST})")
+def _read_upload_id_ledger() -> dict[str, dict[str, str]]:
+    ledger_path = FINAL_DIR / UPLOAD_ID_LEDGER_FILENAME
+    try:
+        raw = json.loads(ledger_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("Could not read upload ID ledger %s: %s", ledger_path, exc)
+        return {}
 
+    if not isinstance(raw, dict):
+        logger.warning("Ignoring invalid upload ID ledger %s", ledger_path)
+        return {}
+    return {
+        upload_id: entry
+        for upload_id, entry in raw.items()
+        if isinstance(upload_id, str)
+        and isinstance(entry, dict)
+        and isinstance(entry.get("original"), str)
+        and isinstance(entry.get("saved_as"), str)
+    }
+
+
+def _retain_upload_id_lock(upload_id: str) -> asyncio.Lock:
+    with _upload_id_locks_guard:
+        entry = _upload_id_locks.get(upload_id)
+        if entry is None:
+            lock = asyncio.Lock()
+            references = 0
+        else:
+            lock, references = entry
+        _upload_id_locks[upload_id] = (lock, references + 1)
+        return lock
+
+
+def _release_upload_id_lock(upload_id: str, lock: asyncio.Lock) -> None:
+    with _upload_id_locks_guard:
+        entry = _upload_id_locks.get(upload_id)
+        if entry is None or entry[0] is not lock:
+            return
+        if entry[1] == 1:
+            del _upload_id_locks[upload_id]
+        else:
+            _upload_id_locks[upload_id] = (lock, entry[1] - 1)
+
+
+def _write_upload_id_ledger(ledger: dict[str, dict[str, str]]) -> None:
+    FINAL_DIR.mkdir(parents=True, exist_ok=True)
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=".upload-ids-", suffix=".tmp", dir=FINAL_DIR
+    )
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as output:
+            json.dump(ledger, output, ensure_ascii=False, separators=(",", ":"))
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, FINAL_DIR / UPLOAD_ID_LEDGER_FILENAME)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _remember_upload_id(upload_id: str, saved_entry: dict[str, str]) -> None:
+    with _upload_id_ledger_lock:
+        ledger = _read_upload_id_ledger()
+        ledger.pop(upload_id, None)
+        ledger[upload_id] = saved_entry
+        while len(ledger) > MAX_UPLOAD_IDS:
+            del ledger[next(iter(ledger))]
+        _write_upload_id_ledger(ledger)
+
+
+def _create_upload_temporary(directory: Path) -> Path:
+    fd, temporary_name = tempfile.mkstemp(prefix=".upload-", dir=directory)
+    os.close(fd)
+    temporary = Path(temporary_name)
+    temporary.unlink()
+    return temporary
+
+
+async def _save_uploads(files: list[UploadFile]) -> dict:
     # Reject hidden and AppleDouble names before anything reaches the disk.
     for upload_file in files:
         candidate = _sanitize_filename(upload_file.filename or "upload")
         if candidate.startswith("."):
             raise HTTPException(400, "Hidden file names are not accepted")
 
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-
+    await run_in_threadpool(UPLOAD_DIR.mkdir, parents=True, exist_ok=True)
     saved: list[dict] = []
     total = 0
     for upload_file in files:
         orig_name = upload_file.filename or "upload"
         clean_name = _sanitize_filename(orig_name)
         suffix = Path(clean_name).suffix.lower()
-        fd, temporary_name = tempfile.mkstemp(prefix=".upload-", dir=UPLOAD_DIR)
-        os.close(fd)
-        temporary = Path(temporary_name)
-        temporary.unlink()  # _stream_upload uses exclusive creation.
+        temporary = await run_in_threadpool(_create_upload_temporary, UPLOAD_DIR)
         converted_temporary: Optional[Path] = None
         optimized_temporary: Optional[Path] = None
         try:
@@ -765,25 +873,78 @@ async def upload(files: list[UploadFile] = File(...)):
             )
             if suffix in HEIC_SUFFIXES:
                 converted_temporary = temporary.with_suffix(".jpg")
-                _convert_heif(temporary, converted_temporary, orig_name)
+                await run_in_threadpool(
+                    _convert_heif, temporary, converted_temporary, orig_name
+                )
                 image_source = converted_temporary
             else:
                 image_source = temporary
-            optimized_temporary, output_suffix = _optimize_image(
-                image_source, temporary, orig_name
+            optimized_temporary, output_suffix = await run_in_threadpool(
+                _optimize_image, image_source, temporary, orig_name
             )
-            out_path = _publish_file(
-                optimized_temporary, f"{Path(clean_name).stem}{output_suffix}"
+            out_path = await run_in_threadpool(
+                _publish_file,
+                optimized_temporary,
+                f"{Path(clean_name).stem}{output_suffix}",
             )
             saved.append({"original": orig_name, "saved_as": out_path.name})
         finally:
-            temporary.unlink(missing_ok=True)
+            await run_in_threadpool(temporary.unlink, missing_ok=True)
             if converted_temporary is not None:
-                converted_temporary.unlink(missing_ok=True)
+                await run_in_threadpool(converted_temporary.unlink, missing_ok=True)
             if optimized_temporary is not None:
-                optimized_temporary.unlink(missing_ok=True)
+                await run_in_threadpool(optimized_temporary.unlink, missing_ok=True)
 
     return {"ok": True, "count": len(saved), "saved": saved}
+
+
+@app.post("/upload")
+async def upload(
+    files: list[UploadFile] = File(...),
+    x_upload_id: Optional[str] = Header(default=None, alias="X-Upload-Id"),
+):
+    if not files:
+        raise HTTPException(400, "No files provided")
+    if len(files) > MAX_FILES_PER_REQUEST:
+        raise HTTPException(413, f"Too many files (max {MAX_FILES_PER_REQUEST})")
+
+    if x_upload_id is None:
+        return await _save_uploads(files)
+
+    upload_id = x_upload_id.strip()
+    if not upload_id or len(upload_id) > 200:
+        raise HTTPException(400, "Invalid X-Upload-Id")
+    if len(files) != 1:
+        raise HTTPException(400, "X-Upload-Id requires exactly one file per request")
+
+    # The browser sends one photo per request. Serialize id-bearing requests so
+    # simultaneous retries cannot both publish before either writes the ledger.
+    lock = _retain_upload_id_lock(upload_id)
+    try:
+        async with lock:
+            existing = (await run_in_threadpool(_read_upload_id_ledger)).get(upload_id)
+            if existing is not None:
+                await files[0].close()
+                return {
+                    "ok": True,
+                    "count": 1,
+                    "saved": [existing],
+                    "duplicate": True,
+                }
+
+            result = await _save_uploads(files)
+            try:
+                await run_in_threadpool(
+                    _remember_upload_id, upload_id, result["saved"][0]
+                )
+            except OSError:
+                # Do not leave an untracked published file that a retry could duplicate.
+                saved_path = FINAL_DIR / result["saved"][0]["saved_as"]
+                await run_in_threadpool(saved_path.unlink, missing_ok=True)
+                raise
+            return result
+    finally:
+        _release_upload_id_lock(upload_id, lock)
 
 
 def main(argv: Optional[list[str]] = None) -> None:
@@ -829,8 +990,8 @@ def main(argv: Optional[list[str]] = None) -> None:
         _cli_final_dir_set = True
 
     import uvicorn
-    # Reusing a socket dropped by the access point hangs until the client's timeout;
-    # a one-second keep-alive costs only a TCP handshake per upload.
+    # Keep pooled sockets alive long enough to avoid resets between sequential photo
+    # uploads, while keeping idle connections short-lived on the access point.
     uvicorn.run(
         app,
         host=args.host,
